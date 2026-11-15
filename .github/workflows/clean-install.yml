@@ -2,15 +2,18 @@ name: 干净电脑安装验证
 # 在 GitHub 的全新 Mac（M 芯片）和 Windows 虚拟机上，按使用者的步骤跑安装脚本，
 # 再用一段 70 秒的样例访谈从头跑通：建工程 → 转写分人 → 粗剪 → 删/挪/切机位/撤回 → 剪映草稿 → mp4 → XML。
 on:
-  push:
   workflow_dispatch:
+    inputs:
+      oses:
+        description: 要测的系统（JSON 列表）
+        default: '["macos-latest", "windows-latest", "ubuntu-24.04"]'
 
 jobs:
   install:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, windows-latest, ubuntu-24.04]
+        os: ${{ fromJSON(inputs.oses) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
