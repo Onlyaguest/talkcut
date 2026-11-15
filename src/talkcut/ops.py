@@ -1,0 +1,346 @@
+"""剪辑操作。每个操作：拿当前时间线的副本 → 改 → 返回一句人话说明。
+
+一次 talkcut 命令（或一次 talkcut apply 里的一串操作）= 一个版本 = 撤回一步。
+AI 只能通过这些操作改时间线，不许直接改 JSON。
+"""
+from __future__ import annotations
+
+import re
+from typing import Callable
+
+from .timeline import (Cut, Index, build, clone, empty_timeline, is_section_ref, locate, resolve, section_index,
+                       settings_of)
+from .project import DEFAULT_SETTINGS
+
+FILLERS_SAFE = {"嗯", "呃", "额", "唔", "呣", "嗯嗯", "呃呃"}
+
+
+def _short(text: str, n: int = 24) -> str:
+    return text if len(text) <= n else text[:n] + "…"
+
+
+def _dur(sids: list[str], idx: Index) -> float:
+    return sum(idx.by_id[s]["end"] - idx.by_id[s]["start"] for s in sids)
+
+
+def _expand(refs: list[str], tl: dict, idx: Index, cut: Cut | None) -> list[dict]:
+    return [resolve(r, tl, idx, cut) for r in refs]
+
+
+def _in_timeline(tl: dict) -> set[str]:
+    return {sid for sec in tl["sections"] for sid in sec["items"]}
+
+
+# ---------------- 粗剪 ----------------
+
+def op_keep_all(tl: dict, idx: Index, cut, *, name: str = "全片") -> str:
+    tl["sections"] = [{"name": name, "items": [s["id"] for s in idx.list]}]
+    return f"整条素材放进时间线（{len(idx.list)} 句），作为一段「{name}」"
+
+
+def op_rough(tl: dict, idx: Index, cut, *, sections: list[dict]) -> str:
+    """方案：[{"name": "开场", "ranges": ["S0001-S0012", "S0030"]}, …]，顺序就是成片顺序。"""
+    new = []
+    seen: set[str] = set()
+    for sec in sections:
+        items: list[str] = []
+        for r in sec["ranges"]:
+            got = resolve(r, empty_timeline(), idx, None)
+            if got["kind"] != "sentences":
+                raise ValueError(f"粗剪方案里只能写句子范围，不能写：{r}")
+            for sid in got["ids"]:
+                if sid in seen:
+                    raise ValueError(f"{sid} 在方案里出现了两次")
+                seen.add(sid)
+                items.append(sid)
+        if items:
+            new.append({"name": sec["name"], "items": items})
+    tl["sections"] = new
+    kept = len(seen)
+    return f"按方案粗剪：{len(new)} 段，留 {kept} 句 / 原 {len(idx.list)} 句"
+
+
+# ---------------- 删 / 加回 ----------------
+
+def op_delete(tl: dict, idx: Index, cut, *, refs: list[str]) -> str:
+    msgs = []
+    sec_to_drop: list[int] = []
+    for r in _expand(refs, tl, idx, cut):
+        if r["kind"] == "section":
+            sec_to_drop.append(r["index"])
+        elif r["kind"] == "words":
+            wc = tl.setdefault("word_cuts", {}).setdefault(r["sid"], [])
+            for i in r["idx"]:
+                if i not in wc:
+                    wc.append(i)
+            wc.sort()
+            toks = idx.by_id[r["sid"]]["tokens"]
+            msgs.append(f"删掉 {r['sid']} 里的「{''.join(toks[i][0] for i in r['idx'])}」")
+            if len(wc) >= len(toks):
+                loc = locate(tl, r["sid"])
+                if loc:
+                    tl["sections"][loc[0]]["items"].remove(r["sid"])
+        else:
+            gone = []
+            for sid in r["ids"]:
+                loc = locate(tl, sid)
+                if loc:
+                    tl["sections"][loc[0]]["items"].remove(sid)
+                    gone.append(sid)
+            if not gone:
+                msgs.append(f"{r['ids'][0]}… 本来就不在成片里")
+                continue
+            first = idx.by_id[gone[0]]["text"]
+            rng = gone[0] if len(gone) == 1 else f"{gone[0]}–{gone[-1]}（{len(gone)} 句）"
+            msgs.append(f"删掉 {rng}：「{_short(first)}」约 {_dur(gone, idx):.0f} 秒")
+    for i in sorted(set(sec_to_drop), reverse=True):
+        sec = tl["sections"].pop(i)
+        msgs.append(f"删掉整段「{sec['name']}」（{len(sec['items'])} 句，约 {_dur(sec['items'], idx):.0f} 秒）")
+    tl["sections"] = [s for s in tl["sections"] if s["items"]]
+    return "；".join(msgs)
+
+
+def op_restore(tl: dict, idx: Index, cut, *, refs: list[str]) -> str:
+    """把删掉的句子（或句内删掉的字）加回来，放回原素材顺序里最近的位置。"""
+    msgs = []
+    for r in _expand(refs, tl, idx, cut):
+        if r["kind"] == "words":
+            wc = tl.get("word_cuts", {}).get(r["sid"], [])
+            tl["word_cuts"][r["sid"]] = [i for i in wc if i not in r["idx"]]
+            if not tl["word_cuts"][r["sid"]]:
+                del tl["word_cuts"][r["sid"]]
+            if not locate(tl, r["sid"]):
+                r = {"kind": "sentences", "ids": [r["sid"]]}
+            else:
+                msgs.append(f"{r['sid']} 删掉的字加回来了")
+                continue
+        if r["kind"] == "section":
+            raise ValueError("段落还在时间线上，不用加回。要找回删掉的整段，请用句子范围或 talkcut undo")
+        added = []
+        for sid in r["ids"]:
+            if locate(tl, sid):
+                continue
+            o = idx.order[sid]
+            # 找原素材里在它前面、而且还在成片里的最近一句，插到它后面
+            placed = False
+            for k in range(o - 1, -1, -1):
+                loc = locate(tl, idx.list[k]["id"])
+                if loc:
+                    tl["sections"][loc[0]]["items"].insert(loc[1] + 1, sid)
+                    placed = True
+                    break
+            if not placed:
+                for k in range(o + 1, len(idx.list)):
+                    loc = locate(tl, idx.list[k]["id"])
+                    if loc:
+                        tl["sections"][loc[0]]["items"].insert(loc[1], sid)
+                        placed = True
+                        break
+            if not placed:
+                tl["sections"].append({"name": "加回的片段", "items": [sid]})
+            added.append(sid)
+            if sid in tl.get("word_cuts", {}) and len(tl["word_cuts"][sid]) >= len(idx.by_id[sid]["tokens"]):
+                del tl["word_cuts"][sid]
+        if added:
+            msgs.append(f"加回 {added[0]}{'–' + added[-1] if len(added) > 1 else ''}：「{_short(idx.by_id[added[0]]['text'])}」")
+    return "；".join(msgs) or "没有需要加回的"
+
+
+# ---------------- 挪位置 / 段落 ----------------
+
+def _take_sentences(tl: dict, ids: list[str]) -> list[str]:
+    taken = []
+    for sid in ids:
+        loc = locate(tl, sid)
+        if loc:
+            tl["sections"][loc[0]]["items"].remove(sid)
+            taken.append(sid)
+    return taken
+
+
+def op_move(tl: dict, idx: Index, cut, *, ref: str, before: str | None = None, after: str | None = None,
+            to: str | None = None, name: str | None = None) -> str:
+    """挪段落或一串句子。
+    - 挪整段：ref=段2，目标 before/after 另一段，或 to=start/end
+    - 挪句子：目标是句子 → 插进那句所在的段；目标是段/开头/结尾 → 自成一段（name 是段名）
+    """
+    if sum(x is not None for x in (before, after, to)) != 1:
+        raise ValueError("move 要且只要一个目标：--before / --after / --to start|end")
+    secs = tl["sections"]
+    if is_section_ref(ref):
+        i = section_index(tl, ref)
+        sec = secs.pop(i)
+        if to:
+            pos = 0 if to == "start" else len(secs)
+        else:
+            tgt = before or after
+            if not is_section_ref(tgt):
+                loc = locate({"sections": secs}, resolve(tgt, tl, idx, cut)["ids"][0])
+                if not loc:
+                    raise ValueError(f"{tgt} 不在成片里")
+                j = loc[0]
+            else:
+                j = section_index({"sections": secs}, tgt) if not re.fullmatch(r"(?:段|P|p)\d+", tgt) else \
+                    int(re.findall(r"\d+", tgt)[0]) - 1 - (1 if int(re.findall(r"\d+", tgt)[0]) - 1 > i else 0)
+            pos = j if before else j + 1
+        secs.insert(pos, sec)
+        if name:
+            sec["name"] = name
+        return f"把段「{sec['name']}」挪到第 {pos + 1} 段的位置"
+
+    r = resolve(ref, tl, idx, cut)
+    if r["kind"] != "sentences":
+        raise ValueError("move 只能挪整段或整句")
+    tgt = before or after
+    tgt_sid = None
+    if tgt and not is_section_ref(tgt):
+        tgt_sid = resolve(tgt, tl, idx, cut)["ids"][0]
+        if tgt_sid in r["ids"]:
+            raise ValueError("目标位置在要挪的句子里面")
+    tgt_sec = section_index(tl, tgt) if tgt and is_section_ref(tgt) else None
+    tgt_sec_obj = secs[tgt_sec] if tgt_sec is not None else None
+    moved = _take_sentences(tl, r["ids"])
+    if not moved:
+        raise ValueError("这些句子不在成片里，先 restore 加回来")
+    if tgt_sid:
+        loc = locate(tl, tgt_sid)
+        if not loc:
+            raise ValueError(f"{tgt_sid} 不在成片里")
+        si, k = loc
+        k = k if before else k + 1
+        tl["sections"][si]["items"][k:k] = moved
+        where = f"{'放到' if before else '接在'} {tgt_sid} {'前面' if before else '后面'}"
+    else:
+        newsec = {"name": name or f"挪过来的：{_short(idx.by_id[moved[0]]['text'], 10)}", "items": moved}
+        live = [s for s in tl["sections"] if s["items"]]
+        if to:
+            pos = 0 if to == "start" else len(live)
+        else:
+            pos = next(i for i, s in enumerate(live) if s is tgt_sec_obj) if tgt_sec_obj in live else len(live)
+            pos = pos if before else pos + 1
+        live.insert(pos, newsec)
+        tl["sections"] = live
+        where = f"自成一段「{newsec['name']}」放在第 {pos + 1} 段"
+    tl["sections"] = [s for s in tl["sections"] if s["items"]]
+    return f"把 {moved[0]}–{moved[-1]}（{len(moved)} 句，「{_short(idx.by_id[moved[0]]['text'])}」）{where}"
+
+
+def op_split(tl: dict, idx: Index, cut, *, at: str, name: str) -> str:
+    sid = resolve(at, tl, idx, cut)["ids"][0]
+    loc = locate(tl, sid)
+    if not loc:
+        raise ValueError(f"{sid} 不在成片里")
+    si, k = loc
+    sec = tl["sections"][si]
+    if k == 0:
+        sec["name"] = name
+        return f"{sid} 本来就是段首，把这段改名为「{name}」"
+    tl["sections"].insert(si + 1, {"name": name, "items": sec["items"][k:]})
+    sec["items"] = sec["items"][:k]
+    return f"从 {sid} 起分出新段「{name}」"
+
+
+def op_rename(tl: dict, idx: Index, cut, *, section: str, name: str) -> str:
+    i = section_index(tl, section)
+    old = tl["sections"][i]["name"]
+    tl["sections"][i]["name"] = name
+    return f"段 {i + 1}「{old}」改名为「{name}」"
+
+
+def op_merge(tl: dict, idx: Index, cut, *, section: str) -> str:
+    """把这一段并进它前一段。"""
+    i = section_index(tl, section)
+    if i == 0:
+        raise ValueError("第一段前面没有段可并")
+    sec = tl["sections"].pop(i)
+    tl["sections"][i - 1]["items"] += sec["items"]
+    return f"段「{sec['name']}」并进前一段「{tl['sections'][i - 1]['name']}」"
+
+
+# ---------------- 机位 ----------------
+
+def op_camera(tl: dict, idx: Index, cut, *, refs: list[str], camera: str, cameras: list[str]) -> str:
+    if camera != "auto" and camera not in cameras:
+        raise ValueError(f"没有机位「{camera}」。现有机位：{', '.join(cameras)}")
+    ov = tl.setdefault("cam_override", {})
+    n = 0
+    for r in _expand(refs, tl, idx, cut):
+        ids = tl["sections"][r["index"]]["items"] if r["kind"] == "section" else \
+            ([r["sid"]] if r["kind"] == "words" else r["ids"])
+        for sid in ids:
+            if camera == "auto":
+                ov.pop(sid, None)
+            else:
+                ov[sid] = camera
+            n += 1
+    return f"{n} 句{'恢复自动切机位' if camera == 'auto' else '固定用机位 ' + camera}"
+
+
+# ---------------- 去口癖 / 参数 ----------------
+
+def op_fillers(tl: dict, idx: Index, cut, *, words: list[str] | None = None) -> str:
+    """删掉成片里单独出现的语气词（默认只删 嗯/呃/额/唔 这类，没有歧义的）。"""
+    fill = set(words) if words else FILLERS_SAFE
+    keep = _in_timeline(tl)
+    wc = tl.setdefault("word_cuts", {})
+    n, whole = 0, []
+    for sid in keep:
+        toks = idx.by_id[sid]["tokens"]
+        bare = [re.sub(r"[^\w]", "", t[0]) for t in toks]
+        hit = [i for i, b in enumerate(bare) if b in fill]
+        if not hit:
+            continue
+        cur = set(wc.get(sid, []))
+        new = set(hit) - cur
+        if not new:
+            continue
+        cur |= new
+        n += len(new)
+        if len(cur) >= len(toks):
+            whole.append(sid)
+            wc.pop(sid, None)
+        else:
+            wc[sid] = sorted(cur)
+    if whole:
+        for sid in whole:
+            loc = locate(tl, sid)
+            if loc:
+                tl["sections"][loc[0]]["items"].remove(sid)
+        tl["sections"] = [s for s in tl["sections"] if s["items"]]
+    return f"去掉 {n} 个语气词（{'/'.join(sorted(fill))}），其中 {len(whole)} 句整句只有语气词，整句删了"
+
+
+def op_set(tl: dict, idx: Index, cut, *, values: dict) -> str:
+    st = tl.setdefault("settings", {})
+    msgs = []
+    for k, v in values.items():
+        if k not in DEFAULT_SETTINGS:
+            raise ValueError(f"没有这个参数：{k}。可以设：{', '.join(DEFAULT_SETTINGS)}")
+        old = settings_of(tl).get(k)
+        st[k] = v
+        msgs.append(f"{k}: {old} → {v}")
+    return "改参数 " + "，".join(msgs)
+
+
+OPS: dict[str, Callable] = {
+    "keep-all": op_keep_all, "rough": op_rough, "delete": op_delete, "restore": op_restore,
+    "move": op_move, "split": op_split, "rename": op_rename, "merge": op_merge,
+    "camera": op_camera, "fillers": op_fillers, "set": op_set,
+}
+
+
+def apply_ops(tl: dict, idx: Index, cfg: dict, ops: list[dict]) -> tuple[dict, list[str]]:
+    """按顺序执行一串操作（全部成功才算数）。每步之后重算时间线，后面的 @时间 指代按改过的算。"""
+    tl = clone(tl)
+    msgs = []
+    for op in ops:
+        op = dict(op)
+        name = op.pop("op")
+        fn = OPS.get(name)
+        if fn is None:
+            raise ValueError(f"没有这个操作：{name}。可用：{', '.join(OPS)}")
+        if name == "camera":
+            op["cameras"] = list(cfg.get("cameras", {}))
+        cut = build(tl, idx, cfg) if tl["sections"] else None
+        msgs.append(fn(tl, idx, cut, **op))
+    return tl, msgs

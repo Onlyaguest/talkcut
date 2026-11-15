@@ -1,0 +1,648 @@
+"""talkcut 命令行。AI 剪辑师只能通过这些命令改片子；每次修改存一版，可撤回。
+
+talkcut help 看全部命令。常用：
+  talkcut status                 现在第几版、多长、几段
+  talkcut script                 生成并查看成片稿（带成片时间、句子编号、机位）
+  talkcut delete S0012           删一句
+  talkcut move 段3 --before 段1   挪段落
+  talkcut cam @03:12 B           这句切 B 机位
+  talkcut undo                   撤回一步
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from . import __version__
+from .project import DEFAULT_SETTINGS, PROJECT_DIRNAME, Project, read_json, write_json
+from .timeline import Index, build, empty_timeline, settings_of
+from .transcribe import fmt_t
+
+
+def _utf8_stdout():
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
+def _load(proj: Project):
+    cfg = proj.config()
+    idx = Index(proj.sentences())
+    return cfg, idx
+
+
+def _parse_val(v: str):
+    low = v.lower()
+    if low in ("true", "yes", "on", "是", "开"):
+        return True
+    if low in ("false", "no", "off", "否", "关"):
+        return False
+    if low in ("none", "null", "无", ""):
+        return None
+    try:
+        return int(v)
+    except ValueError:
+        pass
+    try:
+        return float(v)
+    except ValueError:
+        return v
+
+
+# ---------------- 修改之后统一做的事 ----------------
+
+def _after_edit(proj: Project, version: int, message: str, prev_dur: float | None) -> None:
+    from .export import write_cut_sheet, write_draft
+
+    cfg, idx = _load(proj)
+    tl = proj.timeline()
+    cut = build(tl, idx, cfg)
+    st = settings_of(tl)
+    write_cut_sheet(proj, cut, idx, tl, version)
+    delta = "" if prev_dur is None else f"（{'+' if cut.duration >= prev_dur else '−'}{abs(cut.duration - prev_dur):.1f} 秒）"
+    tgt = f"，目标 {st['target_minutes']} 分钟" if st.get("target_minutes") else ""
+    print(f"✔ 第 {version} 版：{message}")
+    print(f"  成片 {fmt_t(cut.duration)}{delta}{tgt}；{len(tl['sections'])} 段，{len(cut.shots)} 个镜头")
+    if cfg.get("auto_draft", True):
+        try:
+            p = write_draft(proj, cut, idx, tl, version)
+            print(f"  剪映草稿已更新：{p.name}（剪映里退出草稿再重新打开就能看到）")
+        except Exception as e:  # 草稿失败不影响时间线
+            print(f"  ⚠ 剪映草稿没更新：{e}")
+
+
+def _edit(proj: Project, ops: list[dict], message: str | None = None) -> None:
+    from .ops import apply_ops
+
+    cfg, idx = _load(proj)
+    st = proj.state()
+    if st["head"] == 0:
+        cur, prev_dur = empty_timeline(), None
+    else:
+        cur = proj.timeline()
+        prev_dur = build(cur, idx, cfg).duration if cur["sections"] else None
+    try:
+        new, msgs = apply_ops(cur, idx, cfg, ops)
+    except (ValueError, KeyError) as e:
+        raise SystemExit(f"✘ 没改：{e}")
+    if new == cur:
+        print("没有变化，不存新版本。")
+        return
+    msg = message or "；".join(msgs)
+    n = proj.commit(new, msg, ops)
+    _after_edit(proj, n, msg, prev_dur)
+
+
+# ---------------- 命令 ----------------
+
+def cmd_init(a):
+    from . import media
+
+    master = Path(a.master).resolve()
+    if not master.exists():
+        raise SystemExit(f"找不到文件：{master}")
+    root = Path(a.dir).resolve() if a.dir else master.parent / PROJECT_DIRNAME
+    if (root / "project.json").exists() and not a.force:
+        raise SystemExit(f"这里已经有剪辑工程了：{root}（要重来加 --force，旧的版本记录会保留）")
+    root.mkdir(parents=True, exist_ok=True)
+    proj = Project(root)
+    mi = media.info(master)
+    cams: dict[str, dict] = {}
+    for spec in a.camera or []:
+        name, _, path = spec.partition("=")
+        p = Path(path).resolve()
+        if not p.exists():
+            raise SystemExit(f"找不到机位文件：{p}")
+        cams[name] = {"file": str(p), "offset": 0.0}
+    if not cams:
+        if not mi["has_video"]:
+            raise SystemExit("主音轨是纯音频，请用 --camera A=机位文件 指定至少一个机位")
+        cams["A"] = {"file": str(master), "offset": 0.0}
+    first = media.info(next(iter(cams.values()))["file"])
+    cfg = {
+        "name": a.name or master.stem,
+        "talkcut_version": __version__,
+        "master_audio": str(master),
+        "cameras": cams,
+        "speakers": {},
+        "canvas": {"width": first["width"], "height": first["height"],
+                   "fps": a.fps or round(first["fps"] or 30)},
+        "draft_dir": a.draft_dir,
+        "auto_draft": True,
+    }
+    proj.save_config(cfg)
+    print(f"✔ 剪辑工程建好了：{root}")
+    print(f"  主音轨：{master.name}（{fmt_t(mi['duration'])}）；机位：{', '.join(cams)}；画布 {cfg['canvas']}")
+    print("  下一步：talkcut transcribe --speakers 2")
+
+
+def cmd_cameras(a):
+    from . import media
+    from .sync import find_offset
+
+    proj = Project.find()
+    cfg = proj.config()
+    if a.action == "add":
+        p = Path(a.path).resolve()
+        if not p.exists():
+            raise SystemExit(f"找不到：{p}")
+        cam = {"file": str(p), "offset": float(a.offset or 0)}
+        if a.zoom and a.zoom > 1:
+            cam.update({"zoom": float(a.zoom), "cx": float(a.cx), "cy": float(a.cy)})
+        cfg["cameras"][a.name] = cam
+        proj.save_config(cfg)
+        extra = f"（放大 {a.zoom} 倍，对准画面 {a.cx:.2f},{a.cy:.2f}）" if a.zoom and a.zoom > 1 else ""
+        print(f"✔ 加了机位 {a.name}：{p.name}{extra}。如果它和主音轨不是同一时刻开机，运行 talkcut cameras sync")
+    elif a.action == "sync":
+        synced: dict[str, float] = {}
+        for name, c in cfg["cameras"].items():
+            if Path(c["file"]) == Path(cfg["master_audio"]):
+                c["offset"] = 0.0
+                print(f"  {name}：就是主音轨文件，偏移 0")
+                continue
+            if c["file"] in synced:          # 同一文件的虚拟近景，跟原机位一样
+                c["offset"] = synced[c["file"]]
+                print(f"  {name}：和同一文件的机位一样，偏移 {c['offset']} 秒")
+                continue
+            off, conf = find_offset(cfg["master_audio"], c["file"])
+            c["offset"] = synced[c["file"]] = off
+            flag = "" if conf > 3 else "  ⚠ 把握不大，请在剪映里抽查口型"
+            print(f"  {name}：机位比主音轨 {'晚' if off >= 0 else '早'} {abs(off):.3f} 秒开机（置信度 {conf:.1f}）{flag}")
+        proj.save_config(cfg)
+    else:
+        for name, c in cfg["cameras"].items():
+            i = media.info(c["file"])
+            who = [k for k, v in cfg["speakers"].items() if v.get("camera") == name]
+            z = f"  放大{c['zoom']}倍@{c['cx']:.2f},{c['cy']:.2f}" if c.get("zoom") else ""
+            print(f"  {name}：{Path(c['file']).name}  {i['width']}x{i['height']}  {fmt_t(i['duration'])}  偏移 {c.get('offset', 0)} 秒{z}  拍的是 {','.join(who) or '—'}")
+
+
+def cmd_speaker(a):
+    proj = Project.find()
+    cfg = proj.config()
+    sp = cfg.setdefault("speakers", {})
+    if a.spk not in sp:
+        raise SystemExit(f"没有说话人 {a.spk}。现有：{', '.join(sp) or '（还没转写）'}")
+    if a.name:
+        sp[a.spk]["name"] = a.name
+    if a.camera:
+        if a.camera not in cfg["cameras"]:
+            raise SystemExit(f"没有机位 {a.camera}。现有：{', '.join(cfg['cameras'])}")
+        sp[a.spk]["camera"] = a.camera
+    proj.save_config(cfg)
+    from .transcribe import write_script_md
+    write_script_md(proj, proj.sentences())
+    print(f"✔ {a.spk} = {sp[a.spk]['name']}，说话时用 {sp[a.spk].get('camera') or '默认'} 机位")
+    if proj.state()["head"]:
+        _after_edit(proj, proj.state()["head"], "更新说话人设置", None)
+
+
+def cmd_transcribe(a):
+    from .transcribe import run_transcribe
+
+    proj = Project.find()
+    run_transcribe(proj, a.speakers, a.hotwords or "")
+    cfg = proj.config()
+    print("  下一步：看 稿子.md 认人，然后 talkcut speaker S0 --name 名字 --camera A")
+    for k, v in cfg["speakers"].items():
+        sents = [s for s in proj.sentences() if s["spk"] == k]
+        print(f"  {k}：{len(sents)} 句，例：「{sents[0]['text'][:30] if sents else ''}」")
+
+
+def cmd_proxy(a):
+    from .render import ensure_proxies
+
+    ensure_proxies(Project.find())
+    print("✔ 代理文件好了")
+
+
+def cmd_status(a):
+    proj = Project.find()
+    cfg = proj.config()
+    st = proj.state()
+    print(f"工程：{cfg['name']}  ({proj.root})")
+    print(f"机位：{', '.join(f'{k}' for k in cfg['cameras'])}；说话人：" +
+          "，".join(f"{k}={v.get('name')}→{v.get('camera') or '默认'}" for k, v in cfg.get("speakers", {}).items()))
+    if not proj.sentences_path.exists():
+        print("还没转写：talkcut transcribe --speakers 2")
+        return
+    idx = Index(proj.sentences())
+    print(f"素材：{len(idx.list)} 句，{fmt_t(idx.list[-1]['end'])}")
+    if st["head"] == 0:
+        print("时间线：空（还没粗剪）")
+        return
+    tl = proj.timeline()
+    cut = build(tl, idx, cfg)
+    stt = settings_of(tl)
+    print(f"当前：第 {st['head']} 版（共 {st['top']} 版）  成片 {fmt_t(cut.duration)}" +
+          (f"  目标 {stt['target_minutes']} 分钟" if stt.get("target_minutes") else ""))
+    for i, (sec, (s, e)) in enumerate(zip(tl["sections"], cut.section_ranges), 1):
+        first = sec["items"][0] if sec["items"] else "-"
+        print(f"  段{i}「{sec['name']}」 {fmt_t(s)}–{fmt_t(e)}（{e - s:.0f} 秒，{len(sec['items'])} 句，从 {first} 起）")
+    changed = {k: v for k, v in stt.items() if DEFAULT_SETTINGS.get(k) != v}
+    if changed:
+        print("参数：" + "，".join(f"{k}={v}" for k, v in changed.items()))
+
+
+def cmd_script(a):
+    from .export import write_cut_sheet
+
+    proj = Project.find()
+    cfg, idx = _load(proj)
+    tl = proj.timeline()
+    p = write_cut_sheet(proj, build(tl, idx, cfg), idx, tl, proj.state()["head"])
+    if a.print:
+        print(p.read_text(encoding="utf-8"))
+    else:
+        print(f"成片稿：{p}")
+
+
+def cmd_show(a):
+    from .timeline import locate, resolve
+
+    proj = Project.find()
+    cfg, idx = _load(proj)
+    tl = proj.timeline() if proj.state()["head"] else empty_timeline()
+    cut = build(tl, idx, cfg) if tl["sections"] else None
+    spans = {}
+    if cut:
+        for pc in cut.pieces:
+            for sp in pc.spans:
+                spans.setdefault(sp.sid, sp)
+    names = {k: v.get("name") or k for k, v in cfg.get("speakers", {}).items()}
+    for ref in a.refs:
+        r = resolve(ref, tl, idx, cut)
+        ids = tl["sections"][r["index"]]["items"] if r["kind"] == "section" else ([r["sid"]] if r["kind"] == "words" else r["ids"])
+        for sid in ids:
+            s = idx.by_id[sid]
+            loc = locate(tl, sid)
+            where = f"段{loc[0] + 1} 成片 {fmt_t(spans[sid].out_s)}" if loc and sid in spans else "不在成片里"
+            cutw = tl.get("word_cuts", {}).get(sid)
+            print(f"[{sid}] {names.get(s['spk'], s['spk'])} 原 {fmt_t(s['start'])}–{fmt_t(s['end'])} | {where}"
+                  + (f" | 句内删了字 {cutw}" if cutw else ""))
+            print(f"   {s['text']}")
+            if a.tokens:
+                print("   " + " ".join(f"{i}:{t[0]}" for i, t in enumerate(s["tokens"])))
+
+
+def cmd_find(a):
+    from .timeline import locate
+
+    proj = Project.find()
+    cfg, idx = _load(proj)
+    tl = proj.timeline() if proj.state()["head"] else empty_timeline()
+    words = a.text
+    n = 0
+    for s in idx.list:
+        if all(w in s["text"] for w in words):
+            loc = locate(tl, s["id"])
+            print(f"[{s['id']}] {s['spk']} 原 {fmt_t(s['start'])} {'段' + str(loc[0] + 1) if loc else '（已删）'}  {s['text']}")
+            n += 1
+            if n >= a.limit:
+                print(f"…只列前 {a.limit} 条")
+                break
+    if n == 0:
+        print("没找到。转写可能有错字，换个说法或少写几个字再找。")
+
+
+def _refs_op(op):
+    def f(a):
+        _edit(Project.find(), [{"op": op, "refs": a.refs}], a.m)
+    return f
+
+
+def cmd_keep_all(a):
+    _edit(Project.find(), [{"op": "keep-all"}], a.m)
+
+
+def cmd_rough(a):
+    plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
+    secs = plan["sections"] if isinstance(plan, dict) else plan
+    ops = [{"op": "rough", "sections": secs}]
+    if isinstance(plan, dict) and plan.get("settings"):
+        ops.append({"op": "set", "values": plan["settings"]})
+    _edit(Project.find(), ops, a.m or (plan.get("message") if isinstance(plan, dict) else None))
+
+
+def cmd_move(a):
+    _edit(Project.find(), [{"op": "move", "ref": a.ref, "before": a.before, "after": a.after, "to": a.to, "name": a.name}], a.m)
+
+
+def cmd_split(a):
+    _edit(Project.find(), [{"op": "split", "at": a.at, "name": a.name}], a.m)
+
+
+def cmd_rename(a):
+    _edit(Project.find(), [{"op": "rename", "section": a.section, "name": a.name}], a.m)
+
+
+def cmd_merge(a):
+    _edit(Project.find(), [{"op": "merge", "section": a.section}], a.m)
+
+
+def cmd_cam(a):
+    _edit(Project.find(), [{"op": "camera", "refs": a.refs, "camera": a.camera}], a.m)
+
+
+def cmd_fillers(a):
+    _edit(Project.find(), [{"op": "fillers", "words": a.words}], a.m)
+
+
+def cmd_set(a):
+    vals = {}
+    for kv in a.pairs:
+        k, _, v = kv.partition("=")
+        vals[k.strip()] = _parse_val(v.strip())
+    _edit(Project.find(), [{"op": "set", "values": vals}], a.m)
+
+
+def cmd_apply(a):
+    data = json.loads(Path(a.file).read_text(encoding="utf-8"))
+    ops = data["ops"] if isinstance(data, dict) else data
+    _edit(Project.find(), ops, a.m or (data.get("message") if isinstance(data, dict) else None))
+
+
+def cmd_undo(a):
+    proj = Project.find()
+    n = proj.undo(a.steps)
+    v = read_json(proj.version_path(n))
+    _after_edit(proj, n, f"撤回到第 {n} 版（{v['message'][:40]}）", None)
+
+
+def cmd_redo(a):
+    proj = Project.find()
+    n = proj.redo(a.steps)
+    v = read_json(proj.version_path(n))
+    _after_edit(proj, n, f"重做到第 {n} 版（{v['message'][:40]}）", None)
+
+
+def cmd_checkout(a):
+    proj = Project.find()
+    n = proj.checkout(a.version)
+    _after_edit(proj, n, f"回到第 {a.version} 版的样子", None)
+
+
+def cmd_history(a):
+    proj = Project.find()
+    for h in proj.history():
+        mark = "👉" if h["current"] else ("  (已撤回)" if h["undone"] else "  ")
+        print(f"{mark} 第 {h['version']} 版  {h['time']}  {h['message']}")
+
+
+def cmd_draft(a):
+    from .export import write_draft
+
+    proj = Project.find()
+    cfg, idx = _load(proj)
+    tl = proj.timeline()
+    p = write_draft(proj, build(tl, idx, cfg), idx, tl, proj.state()["head"])
+    print(f"✔ 剪映草稿：{p}")
+
+
+def cmd_render(a):
+    from .export import captions, write_srt
+    from .render import ensure_proxies, render
+
+    proj = Project.find()
+    cfg, idx = _load(proj)
+    tl = proj.timeline()
+    cut = build(tl, idx, cfg)
+    if not a.full:
+        ensure_proxies(proj)
+    srt = write_srt(proj.out_dir / "字幕.srt", captions(cut, idx, int(settings_of(tl).get("sub_max_chars") or 18)))
+    out = Path(a.o) if a.o else proj.out_dir / f"{'成片' if a.full else '预览'}_第{proj.state()['head']}版.mp4"
+    print(f"· 渲染 {len(cut.atoms)} 个画面小段、{len(cut.pieces)} 个声音片段…")
+    render(proj, cut, out, full=a.full, srt=srt if a.subs else None)
+    from . import media
+    d = media.info(out)["duration"]
+    print(f"✔ {out}（{fmt_t(d)}，时间线算的是 {fmt_t(cut.duration)}）；字幕另存 {srt.name}")
+
+
+def cmd_xml(a):
+    from .export import write_xml
+
+    proj = Project.find()
+    cfg, idx = _load(proj)
+    out = Path(a.o) if a.o else proj.out_dir / f"时间线_第{proj.state()['head']}版.xml"
+    write_xml(proj, build(proj.timeline(), idx, cfg), out)
+    print(f"✔ PR / 达芬奇 / FCP7 都能导入的 XML：{out}")
+
+
+def cmd_srt(a):
+    from .export import captions, write_srt
+
+    proj = Project.find()
+    cfg, idx = _load(proj)
+    tl = proj.timeline()
+    p = write_srt(proj.out_dir / "字幕.srt", captions(build(tl, idx, cfg), idx, int(settings_of(tl).get("sub_max_chars") or 18)))
+    print(f"✔ {p}")
+
+
+def cmd_analyze_ref(a):
+    from .style import analyze
+
+    analyze(Project.find(), Path(a.sample).resolve())
+
+
+def cmd_look(a):
+    """看某个时刻的画面和波形（video-use 的 timeline_view）。默认看最新预览；--src 看原素材主机位。"""
+    import subprocess
+
+    from .timeline import parse_time
+
+    proj = Project.find()
+    cfg = proj.config()
+    helper = Path(__file__).resolve().parent / "vendor_video_use" / "timeline_view.py"
+    if a.src:
+        cam = a.camera or next(iter(cfg["cameras"]))
+        from .render import proxy_name
+        f = proj.proxy_dir / proxy_name(cfg["cameras"][cam])
+        f = f if f.exists() else Path(cfg["cameras"][cam]["file"])
+    else:
+        prev = sorted(list(proj.out_dir.glob("预览_第*版.mp4")) + list(proj.out_dir.glob("成片_第*版.mp4")),
+                      key=lambda p: p.stat().st_mtime)
+        if not prev:
+            raise SystemExit("还没有预览。先 talkcut render")
+        f = prev[-1]
+    t0, t1 = parse_time(a.start), parse_time(a.end)
+    out = proj.root / "检查" / f"{f.stem}_{t0:.1f}-{t1:.1f}.png"
+    out.parent.mkdir(exist_ok=True)
+    from .media import ffmpeg_bin
+    env = dict(os.environ, PATH=os.pathsep.join([str(Path(ffmpeg_bin()[0]).parent), os.environ.get("PATH", "")]))
+    subprocess.run([sys.executable, str(helper), str(f), str(t0), str(t1), "-o", str(out)], check=True, env=env)
+    print(f"✔ {out}")
+
+
+def cmd_doctor(a):
+    import importlib
+    import platform
+
+    ok = True
+    print(f"talkcut {__version__} · Python {platform.python_version()} · {platform.system()} {platform.machine()}")
+    try:
+        from .media import ffmpeg_bin
+        print(f"✔ ffmpeg：{ffmpeg_bin()[0]}")
+    except Exception as e:
+        ok = False
+        print(f"✘ ffmpeg：{e}")
+    for mod in ("pyJianYingDraft", "funasr", "torch", "opentimelineio"):
+        try:
+            m = importlib.import_module(mod)
+            print(f"✔ {mod} {getattr(m, '__version__', '')}")
+        except Exception as e:
+            ok = False
+            print(f"✘ {mod}：{e}")
+    try:
+        import pymediainfo
+        print(f"✔ MediaInfo 可用：{pymediainfo.MediaInfo.can_parse()}")
+    except Exception as e:
+        ok = False
+        print(f"✘ MediaInfo：{e}")
+    from .transcribe import models_ready
+    r = models_ready()
+    print(("✔" if r else "✘") + f" FunASR 中文模型{'已下载' if r else '还没下载：运行 talkcut models'}")
+    ok = ok and r
+    from .export import default_draft_dir
+    d = default_draft_dir()
+    print(f"{'✔' if d else '·'} 剪映草稿文件夹：{d or '没找到（装了剪映并打开过一次后会有；也可以 init 时用 --draft-dir 指定）'}")
+    print("全部正常 ✅" if ok else "有问题 ❌，把上面打 ✘ 的行发给帮你装的人")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_models(a):
+    from .transcribe import load_model
+
+    print("· 下载 / 检查 FunASR 中文模型（约 2.2GB，只需一次；国内直连 ModelScope 较快）…")
+    load_model()
+    print("✔ 模型就绪")
+
+
+# ---------------- 参数 ----------------
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="talkcut", description="访谈剪辑台：AI 通过这些命令改同一条时间线，每次修改可撤回。")
+    p.add_argument("--version", action="version", version=__version__)
+    sub = p.add_subparsers(dest="cmd", metavar="命令")
+
+    def add(name, fn, help_, msg=False):
+        sp = sub.add_parser(name, help=help_, description=help_)
+        sp.set_defaults(fn=fn)
+        if msg:
+            sp.add_argument("-m", metavar="说明", help="这一版的说明（写她的原话最好）")
+        return sp
+
+    s = add("init", cmd_init, "建剪辑工程：talkcut init 主视频或主音轨.mp4 [--camera A=a.mp4 --camera B=b.mp4]")
+    s.add_argument("master")
+    s.add_argument("--camera", action="append", metavar="名=文件")
+    s.add_argument("--name")
+    s.add_argument("--dir")
+    s.add_argument("--fps", type=int)
+    s.add_argument("--draft-dir", help="剪映草稿文件夹（不填自动找）")
+    s.add_argument("--force", action="store_true")
+
+    s = add("cameras", cmd_cameras, "机位：list / add 名 文件 [--offset 秒] [--zoom 1.5 --cx 0.3 --cy 0.4 虚拟近景] / sync（按声音自动对齐）")
+    s.add_argument("action", choices=["list", "add", "sync"], nargs="?", default="list")
+    s.add_argument("name", nargs="?")
+    s.add_argument("path", nargs="?")
+    s.add_argument("--offset", type=float)
+    s.add_argument("--zoom", type=float, help="虚拟近景：同一个画面放大几倍（单机位也能切景别），如 1.5")
+    s.add_argument("--cx", type=float, default=0.5, help="放大时对准画面哪里：横向 0=最左 1=最右")
+    s.add_argument("--cy", type=float, default=0.5, help="放大时对准画面哪里：纵向 0=最上 1=最下")
+
+    s = add("speaker", cmd_speaker, "认人：talkcut speaker S0 --name 主持人名字 --camera A")
+    s.add_argument("spk")
+    s.add_argument("--name")
+    s.add_argument("--camera")
+
+    s = add("transcribe", cmd_transcribe, "转写（FunASR，结果缓存，不重复转）")
+    s.add_argument("--speakers", type=int, help="几个人说话（知道就填，分人更准）")
+    s.add_argument("--hotwords", help="人名、专有名词，空格隔开，识别更准")
+
+    add("models", cmd_models, "下载 FunASR 模型（安装时已做）")
+    add("proxy", cmd_proxy, "生成 720p 代理文件（预览渲染用）")
+    add("status", cmd_status, "现在第几版、多长、每段多长")
+    s = add("script", cmd_script, "生成成片稿（输出/成片稿.md）：成片时间、句子编号、说话人、机位")
+    s.add_argument("--print", action="store_true", help="直接打印全文")
+    s = add("show", cmd_show, "看句子：talkcut show S0012 S0030-S0040 段2 @03:12 [--tokens]")
+    s.add_argument("refs", nargs="+")
+    s.add_argument("--tokens", action="store_true", help="列出每个字的序号（句内删字用）")
+    s = add("find", cmd_find, "按文字找句子：talkcut find 创业 公司")
+    s.add_argument("text", nargs="+")
+    s.add_argument("--limit", type=int, default=30)
+
+    add("keep-all", cmd_keep_all, "整条素材放进时间线（不挑，只去气口）", True)
+    s = add("rough", cmd_rough, "按方案粗剪：talkcut rough 方案.json", True)
+    s.add_argument("plan")
+    s = add("delete", _refs_op("delete"), "删：talkcut delete S0012 S0020-S0025 S0031:0-2 段4 @05:10", True)
+    s.add_argument("refs", nargs="+")
+    s = add("restore", _refs_op("restore"), "把删掉的加回来（放回原来的位置）", True)
+    s.add_argument("refs", nargs="+")
+    s = add("move", cmd_move, "挪：talkcut move 段3 --before 段1 / move S0100-S0120 --after S0012 / --to start", True)
+    s.add_argument("ref")
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--before")
+    g.add_argument("--after")
+    g.add_argument("--to", choices=["start", "end"])
+    s.add_argument("--name", help="挪出来自成一段时的段名")
+    s = add("split", cmd_split, "从某句起分出新段：talkcut split S0100 --name 创业", True)
+    s.add_argument("at")
+    s.add_argument("--name", required=True)
+    s = add("rename", cmd_rename, "段改名：talkcut rename 段2 创业那几年", True)
+    s.add_argument("section")
+    s.add_argument("name")
+    s = add("merge", cmd_merge, "把这段并进前一段：talkcut merge 段3", True)
+    s.add_argument("section")
+    s = add("cam", cmd_cam, "指定机位：talkcut cam @03:12 B / cam S0100-S0110 A / cam 段2 auto", True)
+    s.add_argument("refs", nargs="+")
+    s.add_argument("camera", help="机位名，或 auto 恢复自动")
+    s = add("fillers", cmd_fillers, "去语气词（默认 嗯/呃/额/唔）", True)
+    s.add_argument("--words", nargs="+")
+    s = add("set", cmd_set, "改参数：talkcut set max_pause=0.5 target_minutes=18 wide_camera=C", True)
+    s.add_argument("pairs", nargs="+")
+    s = add("apply", cmd_apply, "一次做一串修改（算一版、撤回一步）：talkcut apply 修改.json", True)
+    s.add_argument("file")
+
+    s = add("undo", cmd_undo, "撤回")
+    s.add_argument("steps", type=int, nargs="?", default=1)
+    s = add("redo", cmd_redo, "重做")
+    s.add_argument("steps", type=int, nargs="?", default=1)
+    add("history", cmd_history, "所有版本")
+    s = add("checkout", cmd_checkout, "回到第 N 版（记成新的一版，还能撤回）")
+    s.add_argument("version", type=int)
+
+    add("draft", cmd_draft, "重新生成剪映草稿（每次修改会自动生成）")
+    s = add("render", cmd_render, "出 mp4：默认 720p 预览；--full 原画质")
+    s.add_argument("--full", action="store_true")
+    s.add_argument("--subs", action="store_true", help="把字幕烧进画面")
+    s.add_argument("-o")
+    s = add("xml", cmd_xml, "出 PR / 达芬奇能导入的 XML 时间线")
+    s.add_argument("-o")
+    add("srt", cmd_srt, "单独出字幕 SRT")
+    s = add("analyze-ref", cmd_analyze_ref, "拆解样片的节奏：talkcut analyze-ref 样片.mp4")
+    s.add_argument("sample")
+    s = add("look", cmd_look, "看某段画面+波形：talkcut look 03:10 03:16 [--src --camera B]")
+    s.add_argument("start")
+    s.add_argument("end")
+    s.add_argument("--src", action="store_true")
+    s.add_argument("--camera")
+    add("doctor", cmd_doctor, "检查安装是否正常")
+    return p
+
+
+def main(argv: list[str] | None = None) -> None:
+    _utf8_stdout()
+    p = build_parser()
+    a = p.parse_args(argv)
+    if not getattr(a, "fn", None):
+        p.print_help()
+        return
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,53 @@
+[project]
+name = "talkcut"
+version = "0.1.0"
+description = "访谈剪辑 agent 的剪辑台：转写、按说话人分段、自然语言改时间线（可撤回）、生成剪映草稿、导出 mp4/XML"
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    # 剪映草稿：只用它生成，不许手写 draft_content.json
+    "pyJianYingDraft==0.3.1",
+    # 中文转写 + 说话人区分（Paraformer + CAM++），本地跑
+    "funasr==1.4.26",
+    "modelscope==1.40.3",
+    "torch==2.9.1",
+    "torchaudio==2.9.1",
+    # 时间线导出给 PR / 达芬奇（FCP7 XML）
+    "opentimelineio==0.18.1",
+    "otio-fcp-adapter==1.0.0",
+    # video-use 的辅助脚本依赖（timeline_view 看剪点画面+波形）
+    "numpy<2.3",
+    "librosa==0.11.0",
+    "matplotlib==3.10.7",
+    "pillow==11.3.0",
+    "requests==2.32.5",
+    # 没装 ffmpeg 的电脑自动下载一份
+    "static-ffmpeg==3.0",
+]
+
+[project.scripts]
+talkcut = "talkcut.cli:main"
+
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.uv]
+# 中国大陆网络慢时可以在安装脚本里加 --cn 走清华镜像
+environments = [
+    "sys_platform == 'darwin'",
+    "sys_platform == 'win32'",
+    "sys_platform == 'linux'",
+]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }]
+torchaudio = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

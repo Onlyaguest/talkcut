@@ -1,0 +1,68 @@
+name: 干净电脑安装验证
+# 在 GitHub 的全新 Mac（M 芯片）和 Windows 虚拟机上，按使用者的步骤跑安装脚本，
+# 再用一段 70 秒的样例访谈从头跑通：建工程 → 转写分人 → 粗剪 → 删/挪/切机位/撤回 → 剪映草稿 → mp4 → XML。
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装（Mac / Linux）
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          # 模拟普通用户：把 runner 自带的 python / ffmpeg 从 PATH 里拿掉
+          export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+          bash install/install-mac.sh
+
+      - name: 安装（Windows，强制用便携版 Git Bash，模拟没装过 Git 的电脑）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File install\install-windows.ps1 -ForcePortableGit
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: 从头跑一遍剪辑（Mac / Linux）
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          export PATH="$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+          bash tests/smoke.sh "$RUNNER_TEMP/demo"
+
+      - name: 从头跑一遍剪辑（Windows）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:Path = "$env:LOCALAPPDATA\talkcut-app\bin;" + $env:Path
+          & "$env:LOCALAPPDATA\talkcut-app\git\bin\bash.exe" tests/smoke.sh "$($env:RUNNER_TEMP -replace '\\','/')/demo"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Claude Code 能启动、技能已登记
+        shell: bash
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          claude --version
+          ls "$HOME/.claude/skills/talkcut/SKILL.md"
+          grep -q "talkcut-app" "$HOME/.claude/skills/talkcut/SKILL.md"
+
+      - name: 留下证据
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/demo/剪辑工程/输出/
+            ${{ runner.temp }}/demo/剪辑工程/稿子.md
+            ${{ runner.temp }}/demo/剪辑工程/project.json
+            ${{ runner.temp }}/demo/剪辑工程/版本/
+            ${{ runner.temp }}/demo/剪辑工程/剪映草稿/
+          if-no-files-found: warn

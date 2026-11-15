@@ -1,0 +1,72 @@
+#!/bin/bash
+# 从头跑一遍：建工程 → 转写分人 → 粗剪 → 自然语言常见修改 → 撤回 → 剪映草稿 → mp4 → XML
+# 用法：bash tests/smoke.sh <空文件夹>      （Mac / Linux / Windows 的 Git Bash 都能跑）
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DEMO="${1:?给一个空文件夹}"
+TC="${TALKCUT:-talkcut}"
+step() { printf "\n===== %s =====\n" "$*"; }
+
+rm -rf "$DEMO"; mkdir -p "$DEMO"
+cp "$HERE/fixtures/样例访谈.mp4" "$DEMO/"
+cd "$DEMO"
+
+step "doctor"
+$TC doctor
+
+step "建工程（单机位，原视频就是主音轨）"
+$TC init 样例访谈.mp4 --name 样例访谈
+
+step "转写 + 分说话人"
+$TC transcribe --speakers 2 --hotwords "天玑 vivo 联发科"
+$TC speaker S0 --name 主持 --camera A
+$TC speaker S1 --name 嘉宾 --camera A
+test -s 剪辑工程/稿子.md
+N=$($TC status | sed -n 's/^素材：\([0-9]*\) 句.*/\1/p')
+echo "句子数：$N"
+[ "$N" -ge 8 ] || { echo "句子太少"; exit 1; }
+
+step "加第二个机位（同一文件当 B 机位，验证切机位）"
+$TC cameras add B 样例访谈.mp4
+$TC speaker S1 --camera B
+
+step "粗剪：整条放进来，去语气词"
+$TC keep-all -m "先整条放进来"
+$TC fillers -m "去掉嗯嗯啊啊"
+
+step "常见修改"
+$TC delete S0002 -m "这句删掉"
+$TC split S0005 --name 第二段 -m "从这里分一段"
+$TC move 段2 --before 段1 -m "把第二段提前"
+$TC cam S0006 A -m "这里切到主持机位"
+$TC set min_shot=1.5 -m "别切那么碎"
+cat > ops.json <<'EOF'
+{"message": "一句话里的两处修改", "ops": [
+  {"op": "delete", "refs": ["S0003"]},
+  {"op": "rename", "section": "段1", "name": "提前的那段"}
+]}
+EOF
+$TC apply ops.json
+$TC status
+
+step "撤回 / 重做 / 回到某版"
+$TC undo
+$TC redo
+$TC checkout 2
+$TC history
+
+step "剪映草稿"
+D=$(head -1 剪辑工程/输出/剪映草稿位置.txt | tr -d '\r')
+echo "草稿：$D"
+test -s "$D/draft_content.json" || test -s "$D/draft_info.json"
+
+step "mp4 预览 + XML + 字幕"
+$TC render --subs
+$TC xml
+$TC srt
+ls -la 剪辑工程/输出/
+test -s 剪辑工程/输出/字幕.srt
+ls 剪辑工程/输出/预览_第*版.mp4 >/dev/null
+ls 剪辑工程/输出/时间线_第*版.xml >/dev/null
+
+printf "\n✅ 从头跑通\n"
