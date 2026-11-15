@@ -60,7 +60,7 @@ export UV_INSTALL_DIR="$APP/bin" UV_NO_MODIFY_PATH=1
 export UV_PYTHON_INSTALL_DIR="$APP/python" UV_CACHE_DIR="$APP/cache/uv" UV_PYTHON_PREFERENCE=only-managed
 export MODELSCOPE_CACHE="$APP/models" TALKCUT_HOME="$APP"
 
-say "2/7 安装 uv（Python 环境管理工具 $UV_VERSION）"
+say "2/7 安装 uv（Python 环境管理工具 ${UV_VERSION}）"
 if [ ! -x "$APP/bin/uv" ] || [ "$("$APP/bin/uv" --version | awk '{print $2}')" != "$UV_VERSION" ]; then
   curl -LsSf "https://astral.sh/uv/$UV_VERSION/install.sh" | sh >/dev/null || fail "下载 uv 失败：检查网络（需要能上 github.com）"
 fi
