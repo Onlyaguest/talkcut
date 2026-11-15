@@ -208,13 +208,25 @@ $bom = New-Object Text.UTF8Encoding $true
 [IO.File]::WriteAllText("$App\bin\launch.ps1", $launch, $bom)
 $desktop = [Environment]::GetFolderPath("Desktop")
 if ($desktop -and (Test-Path $desktop)) {
-    $ws = New-Object -ComObject WScript.Shell
-    $lnk = $ws.CreateShortcut((Join-Path $desktop "AI剪辑台.lnk"))
-    $lnk.TargetPath = "powershell.exe"
-    $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -NoExit -STA -File `"$App\bin\launch.ps1`""
-    $lnk.WorkingDirectory = $env:USERPROFILE
-    $lnk.Save()
-    Ok "桌面上放了「AI剪辑台」，以后双击它就能开始"
+    # WScript.Shell 在非中文系统上存不了中文文件名：先存成英文名，再复制成「AI剪辑台.lnk」
+    try {
+        $tmpLnk = "$App\bin\talkcut-launch.lnk"
+        $ws = New-Object -ComObject WScript.Shell
+        $lnk = $ws.CreateShortcut($tmpLnk)
+        $lnk.TargetPath = "powershell.exe"
+        $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -NoExit -STA -File `"$App\bin\launch.ps1`""
+        $lnk.WorkingDirectory = $env:USERPROFILE
+        $lnk.Save()
+        try {
+            Copy-Item -Force -LiteralPath $tmpLnk -Destination (Join-Path $desktop "AI剪辑台.lnk")
+            Ok "桌面上放了「AI剪辑台」，以后双击它就能开始"
+        } catch {
+            Copy-Item -Force -LiteralPath $tmpLnk -Destination (Join-Path $desktop "AI-talkcut.lnk")
+            Ok "桌面上放了「AI-talkcut」，以后双击它就能开始"
+        }
+    } catch {
+        Write-Host "  ⚠ 桌面图标没放成功（不影响使用）：以后双击 $App\bin\talkcut-launch.lnk 开始" -ForegroundColor Yellow
+    }
 }
 
 Say "最后检查"
