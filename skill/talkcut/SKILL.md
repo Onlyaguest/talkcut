@@ -87,6 +87,7 @@ talkcut 命令：`{{TALKCUT}}`（终端里也可以直接打 `talkcut`）。安�
 | 这段加个标题 / 章节名 | `talkcut title "创业那几年" --at 段3 --style 章节` |
 | 这句做成大字 / 金句 | `talkcut title "原话" --at S0230 --style 金句 [--dur 4]` |
 | 标题用花字 / 换字体 | `--huazi 花字ID`（见 `剪映花字与气泡.md`）/ `--font 得意黑`（`fx-list 字体` 查） |
+| 字幕有错字（人名、术语认错了） | **你自己先通读字幕把错字改掉**，不推给她：`talkcut fix-text 天机=天玑 叉七零=X70`（只改字幕不改转写）；拿不准的原话列给她核 |
 | 字幕换字体、加描边、往上挪 | `talkcut subtitle-style --font 思源中宋 --border --y -0.75 [--size 7]` |
 | 配一段轻音乐、人声时压低 | `talkcut bgm 音乐.mp3 [范围] --volume 0.15 --fade 2`（音乐文件要她给；没有就问她要，或让她在剪映「音频 → 音乐」里挑） |
 | 开头淡入、结尾淡出 | `talkcut fade --in 1 --out 1.5` |

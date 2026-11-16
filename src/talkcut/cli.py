@@ -416,7 +416,7 @@ def cmd_render(a):
     cut = build(tl, idx, cfg)
     if not a.full:
         ensure_proxies(proj)
-    srt = write_srt(proj.out_dir / "字幕.srt", captions(cut, idx, int(settings_of(tl).get("sub_max_chars") or 18)))
+    srt = write_srt(proj.out_dir / "字幕.srt", captions(cut, idx, int(settings_of(tl).get("sub_max_chars") or 18), tl.get("text_fix")))
     out = Path(a.o) if a.o else proj.out_dir / f"{'成片' if a.full else '预览'}_第{proj.state()['head']}版.mp4"
     print(f"· 渲染 {len(cut.atoms)} 个画面小段、{len(cut.pieces)} 个声音片段…")
     render(proj, cut, out, full=a.full, srt=srt if a.subs else None)
@@ -441,7 +441,7 @@ def cmd_srt(a):
     proj = Project.find()
     cfg, idx = _load(proj)
     tl = proj.timeline()
-    p = write_srt(proj.out_dir / "字幕.srt", captions(build(tl, idx, cfg), idx, int(settings_of(tl).get("sub_max_chars") or 18)))
+    p = write_srt(proj.out_dir / "字幕.srt", captions(build(tl, idx, cfg), idx, int(settings_of(tl).get("sub_max_chars") or 18), tl.get("text_fix")))
     print(f"✔ {p}")
 
 
@@ -586,6 +586,16 @@ def cmd_fx(a):
 
 def cmd_fx_remove(a):
     _edit(Project.find(), [{"op": "fx-remove", "which": a.which}], a.m)
+
+
+def cmd_fix_text(a):
+    pairs = {}
+    for kv in a.pairs:
+        old, sep, new = kv.partition("=")
+        if not sep or not old:
+            raise SystemExit(f"写成 错字=正字，例：talkcut fix-text 天机=天玑。看不懂：{kv}")
+        pairs[old] = new
+    _edit(Project.find(), [{"op": "fix-text", "pairs": pairs}], a.m)
 
 
 def cmd_fx_list(a):
@@ -762,6 +772,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--border", action="store_true")
     s.add_argument("--y", type=float)
     s.add_argument("--huazi")
+    s = add("fix-text", cmd_fix_text, "字幕改错字（只改字幕不改转写）：talkcut fix-text 天机=天玑 叉七零=X70；写 错字= 表示取消", True)
+    s.add_argument("pairs", nargs="+")
     add("fx", cmd_fx, "列出现在加了哪些包装（带编号）")
     s = add("fx-remove", cmd_fx_remove, "去掉包装：talkcut fx-remove 3 / fx-remove 转场 / fx-remove 全部", True)
     s.add_argument("which", nargs="+")

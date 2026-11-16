@@ -24,7 +24,7 @@ def _srt_ts(t: float) -> str:
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
-def captions(cut: Cut, idx: Index, max_chars: int = 18) -> list[tuple[float, float, str]]:
+def captions(cut: Cut, idx: Index, max_chars: int = 18, fixes: dict | None = None) -> list[tuple[float, float, str]]:
     """成片时间轴上的字幕条：按标点和字数断行，去掉句末标点（中文字幕习惯）。"""
     out: list[tuple[float, float, str]] = []
     for pc in cut.pieces:
@@ -62,6 +62,12 @@ def captions(cut: Cut, idx: Index, max_chars: int = 18) -> list[tuple[float, flo
                     continue
                 merged[-1] = (pa, a - 0.01, pt)
         merged.append((a, b, t))
+    if fixes:   # 字幕改错字（转写认错的人名、术语）：只改字幕，不改转写
+        def fx(t: str) -> str:
+            for a, b in fixes.items():
+                t = t.replace(a, b)
+            return t
+        merged = [(a, b, fx(t)) for a, b, t in merged]
     return merged
 
 
@@ -307,7 +313,7 @@ def write_draft(proj: Project, cut: Cut, idx: Index, tl: dict, version: int) -> 
                                                loop=f.get("loop"), huazi=f.get("huazi")), track)
 
     if st.get("subtitles", True):
-        srt = write_srt(proj.out_dir / "字幕.srt", captions(cut, idx, int(st.get("sub_max_chars") or 18)))
+        srt = write_srt(proj.out_dir / "字幕.srt", captions(cut, idx, int(st.get("sub_max_chars") or 18), tl.get("text_fix")))
         ss = next((f for f in fxl if f["kind"] == "subtitle_style"), None)
         if ss:
             ref = draft.TextSegment("参考", Timerange(0, US),

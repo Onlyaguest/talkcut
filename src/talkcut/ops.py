@@ -442,11 +442,26 @@ def op_namecards(tl: dict, idx: Index, cut, *, cfg_speakers: dict, dur: float = 
     return f"给 {n} 位说话人加人名条（第一次开口时出现 {dur} 秒）"
 
 
+
+def op_fix_text(tl: dict, idx: Index, cut, *, pairs: dict) -> str:
+    fx = tl.setdefault("text_fix", {})
+    msgs = []
+    for a, b in pairs.items():
+        if b == "":
+            if fx.pop(a, None) is not None:
+                msgs.append(f"取消「{a}」的替换")
+            continue
+        n = sum(s["text"].count(a) for s in idx.list)
+        fx[a] = b
+        msgs.append(f"字幕里「{a}」→「{b}」（全文 {n} 处）")
+    return "；".join(msgs) or "没有变化"
+
+
 OPS: dict[str, Callable] = {
     "keep-all": op_keep_all, "rough": op_rough, "delete": op_delete, "restore": op_restore,
     "move": op_move, "split": op_split, "rename": op_rename, "merge": op_merge,
     "camera": op_camera, "fillers": op_fillers, "set": op_set,
-    "fx": op_fx, "fx-remove": op_fx_remove, "namecards": op_namecards,
+    "fx": op_fx, "fx-remove": op_fx_remove, "namecards": op_namecards, "fix-text": op_fix_text,
 }
 
 
