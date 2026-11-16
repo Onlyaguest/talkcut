@@ -7,8 +7,11 @@ on:
         description: 要测的系统（JSON 列表）
         default: '["macos-latest", "windows-latest"]'
       click:
-        description: 打开草稿时点击的位置（x,y，按截图像素；空=只截图）
-        default: ''
+        description: Windows 打开草稿时点击的位置（x,y，按截图像素；空=只截图）
+        default: '220,625'
+      mac_click:
+        description: Mac 打开草稿时点击的位置（x,y）
+        default: '220,650'
 
 jobs:
   open:
@@ -124,13 +127,18 @@ jobs:
         run: |
           uv run python tests/jianying_draft.py "$RUNNER_TEMP/jdwork" "$DRAFTS"
           ls -la "$DRAFTS"
-          open -a "$JYAPP"; sleep 60
+          open -a "$JYAPP"; sleep 90
           screencapture -x shots/m2-草稿列表.png || true
-          if [ -n "${{ inputs.click }}" ]; then
-            x=${{ inputs.click }}; brew install cliclick >/dev/null 2>&1 || true
-            cliclick "dc:${x}" || true; sleep 45
-            screencapture -x shots/m3-打开草稿.png || true
-          fi
+          brew install cliclick >/dev/null 2>&1 || true
+          osascript -e 'tell application "System Events" to get name of every process whose visible is true' || true
+          for t in 1 2 3 4; do
+            for k in 1 2 3; do cliclick kp:esc 2>/dev/null || osascript -e 'tell application "System Events" to key code 53' || true; sleep 0.6; done
+            sleep 3; screencapture -x "shots/m3-第${t}次-点之前.png" || true
+            if [ -n "${{ inputs.mac_click }}" ]; then
+              if [ $t -ge 3 ]; then cliclick "dc:${{ inputs.mac_click }}" || true; else cliclick "c:${{ inputs.mac_click }}" || true; fi
+            fi
+            sleep 30; screencapture -x "shots/m3-第${t}次-点之后.png" || true
+          done
 
       - name: 草稿复制到工作区（上传只能传工作区里的文件）
         if: always()
