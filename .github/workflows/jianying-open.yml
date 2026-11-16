@@ -11,7 +11,7 @@ on:
         default: '220,625'
       mac_click:
         description: Mac 打开草稿时点击的位置（x,y）
-        default: '220,650'
+        default: '225,640'
 
 jobs:
   open:
@@ -139,8 +139,10 @@ jobs:
           for t in 1 2 3 4; do
             for k in 1 2 3; do cliclick kp:esc 2>/dev/null || osascript -e 'tell application "System Events" to key code 53' || true; sleep 0.6; done
             sleep 3; screencapture -x "shots/m3-第${t}次-点之前.png" || true
+            # SVIP 推广弹窗：点「放弃福利」关掉（约 590,527）
+            cliclick c:590,527 2>&1 | tail -1 || true; sleep 3
             if [ -n "${{ inputs.mac_click }}" ]; then
-              if [ $t -ge 3 ]; then cliclick "dc:${{ inputs.mac_click }}" || true; else cliclick "c:${{ inputs.mac_click }}" || true; fi
+              cliclick "dc:${{ inputs.mac_click }}" 2>&1 | tail -2 || true
             fi
             sleep 30; screencapture -x "shots/m3-第${t}次-点之后.png" || true
           done
