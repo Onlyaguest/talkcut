@@ -744,7 +744,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--intro", help="文字入场动画，「无」=不要")
     s.add_argument("--outro", help="文字出场动画，「无」=不要")
     s.add_argument("--loop", help="文字循环动画")
-    s.add_argument("--huazi", help="花字 ID（templates/剪映花字.md 里有）")
+    s.add_argument("--huazi", help="花字 ID（剪辑技能目录里的 剪映花字与气泡.md 里有）")
     s = add("namecards", cmd_namecards, "每位说话人第一次开口时加人名条（名字+头衔）", True)
     s.add_argument("--dur", type=float, default=4.0)
     s = add("bgm", cmd_bgm, "配乐：talkcut bgm 音乐.mp3 [范围…] [--volume 0.2] [--fade 2]（压在人声下面）", True)

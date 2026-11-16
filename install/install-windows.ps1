@@ -64,7 +64,7 @@ try {
 Say "1/7 复制程序文件"
 New-Item -ItemType Directory -Force -Path $App, "$App\bin" | Out-Null
 if ((Resolve-Path $Src).Path -ne (Resolve-Path $App).Path) {
-    foreach ($item in "pyproject.toml", "uv.lock", ".python-version", "README.md", "src", "skill", "templates", "install", "docs") {
+    foreach ($item in "pyproject.toml", "uv.lock", ".python-version", "README.md", "给AI的开工说明.md", "src", "skill", "templates", "install", "docs") {
         $p = Join-Path $Src $item
         if (Test-Path $p) {
             $dst = Join-Path $App $item

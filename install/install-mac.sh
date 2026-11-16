@@ -50,7 +50,7 @@ say "1/7 复制程序文件"
 mkdir -p "$APP" "$BIN"
 if [ "$SRC" != "$APP" ]; then
   # 只复制程序本身，不动已经下载好的模型和 Python
-  for item in pyproject.toml uv.lock .python-version README.md src skill templates install docs; do
+  for item in pyproject.toml uv.lock .python-version README.md 给AI的开工说明.md src skill templates install docs; do
     [ -e "$SRC/$item" ] && rm -rf "$APP/$item" && cp -R "$SRC/$item" "$APP/$item"
   done
 fi
