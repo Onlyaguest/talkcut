@@ -67,8 +67,12 @@ jobs:
           uv run python tests/jianying_draft.py "$env:RUNNER_TEMP\jdwork" "$env:DRAFTS"
           Get-ChildItem "$env:DRAFTS" | Format-Table Name, LastWriteTime
           Start-Process $env:JY
-          Start-Sleep 60
-          powershell -File tests\ci\shot.ps1 shots\w2-草稿列表.png
+          foreach ($i in 1..6) {
+            Start-Sleep 20
+            powershell -File tests\ci\shot.ps1 "shots\w2-第二次启动-$($i*20)秒.png"
+            Get-Process | Where-Object { $_.MainWindowTitle } | Format-Table Name, MainWindowTitle -AutoSize | Out-String -Width 200
+          }
+          Get-ChildItem "$env:LOCALAPPDATA\JianyingPro\User Data\Log" -Recurse -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 3 | ForEach-Object { Copy-Item $_.FullName shots\ -ErrorAction SilentlyContinue }
           if ("${{ inputs.click }}") {
             $xy = "${{ inputs.click }}".Split(",")
             Add-Type @"
@@ -119,12 +123,17 @@ jobs:
             screencapture -x shots/m3-打开草稿.png || true
           fi
 
+      - name: 草稿复制到工作区（上传只能传工作区里的文件）
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p shots/drafts
+          [ -n "$DRAFTS" ] && cp -R "$DRAFTS"/. shots/drafts/ || true
+          ls -laR shots | head -50
       - name: 留下截图和草稿
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: jianying-${{ matrix.os }}
-          path: |
-            shots/
-            ${{ env.DRAFTS }}/
+          path: shots/
           if-no-files-found: warn
