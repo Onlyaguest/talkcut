@@ -107,7 +107,7 @@ class Index:
 
 
 def empty_timeline() -> dict:
-    return {"sections": [], "word_cuts": {}, "cam_override": {}, "settings": dict(DEFAULT_SETTINGS)}
+    return {"sections": [], "word_cuts": {}, "cam_override": {}, "fx": [], "settings": dict(DEFAULT_SETTINGS)}
 
 
 def settings_of(tl: dict) -> dict:
@@ -161,8 +161,22 @@ def build(tl: dict, idx: Index, cfg: dict) -> Cut:
         nxt = gt[sp.g1 + 1][0] if sp.g1 + 1 < len(gt) else sp.e + 10
         return min(sp.e + st["pad_out"], max(nxt - 0.01, sp.e))
 
+    # 加了转场的句子前面必须是剪点（转场挂在前一个画面片段上）
+    # 推镜头、局部调节的范围两头也必须是剪点（关键帧挂在画面片段上）
+    breaks = {f["sid"] for f in (tl.get("fx") or []) if f.get("kind") == "transition"}
+    breaks_after: set[str] = set()
+    for f in tl.get("fx") or []:
+        if f.get("kind") in ("zoom", "grade") and isinstance(f.get("ids"), list) and f["ids"]:
+            breaks.add(f["ids"][0])
+            breaks_after.add(f["ids"][-1])
+    seen_break: set[str] = set()
+    prev_sid = None
     for sp in spans:
-        if pieces:
+        force_cut = (sp.sid in breaks and sp.sid not in seen_break) or (prev_sid in breaks_after and sp.sid != prev_sid)
+        prev_sid = sp.sid
+        if sp.sid in breaks:
+            seen_break.add(sp.sid)
+        if pieces and not force_cut:
             pc = pieces[-1]
             last = pc.spans[-1]
             if sp.g0 == last.g1 + 1:          # 原素材里紧挨着

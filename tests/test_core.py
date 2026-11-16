@@ -129,6 +129,27 @@ def main():
         assert p.checkout(1) == 3 and p.timeline() == tl
         assert [h["message"] for h in p.history()] == ["v1", "v2b", "回到第 1 版"]
 
+    # 包装：转场（段间）、滤镜、标题跟着句子走、删掉
+    tlf, m = apply_ops(tl4, idx, CFG, [{"op": "fx", "kind": "transition", "at": "段间", "name": "叠化"},
+                                       {"op": "fx", "kind": "filter", "name": "暖食", "strength": 50},
+                                       {"op": "fx", "kind": "title", "at": "S8", "text": "后来", "style": "章节"},
+                                       {"op": "fx", "kind": "zoom", "refs": ["S2"], "to": 1.2}])
+    assert [f["kind"] for f in tlf["fx"]].count("transition") == 2, tlf["fx"]
+    cf = build(tlf, idx, CFG)
+    check_cut(cf)
+    starts = {round(pc.out_s, 4) for pc in cf.pieces}
+    from talkcut.fx import sentence_start
+    for f in tlf["fx"]:
+        if f["kind"] == "transition":
+            assert round(sentence_start(cf, f["sid"]), 4) in starts or any(abs(sentence_start(cf, f["sid"]) - x) < 0.2 for x in starts)
+    tlr, m = apply_ops(tlf, idx, CFG, [{"op": "fx-remove", "which": ["转场"]}])
+    assert not any(f["kind"] == "transition" for f in tlr["fx"]), m
+    try:
+        apply_ops(tl, idx, CFG, [{"op": "fx", "kind": "transition", "at": "S3", "name": "不存在的转场名"}])
+        raise AssertionError("应该报错")
+    except ValueError as e:
+        assert "没有" in str(e) or "对不上" in str(e)
+
     # 操作失败不改任何东西
     try:
         apply_ops(tl, idx, CFG, [{"op": "delete", "refs": ["S4"]}, {"op": "delete", "refs": ["S99"]}])

@@ -322,10 +322,131 @@ def op_set(tl: dict, idx: Index, cut, *, values: dict) -> str:
     return "改参数 " + "，".join(msgs)
 
 
+# ---------------- 剪映包装（转场、滤镜、标题、配乐…） ----------------
+
+def _ids_of(refs, tl: dict, idx: Index, cut) -> list[str] | str:
+    """范围写法 → 句子编号列表；不写或写「全片」= 'all'。"""
+    if not refs or refs in ("all", ["all"], ["全片"], "全片"):
+        return "all"
+    ids: list[str] = []
+    for r in _expand(refs if isinstance(refs, list) else [refs], tl, idx, cut):
+        got = tl["sections"][r["index"]]["items"] if r["kind"] == "section" else ([r["sid"]] if r["kind"] == "words" else r["ids"])
+        ids += [x for x in got if x not in ids]
+    keep = _in_timeline(tl)
+    ids = [x for x in ids if x in keep]
+    if not ids:
+        raise ValueError("这个范围里的句子都不在成片里")
+    return ids
+
+
+def _first_sid(ref: str, tl: dict, idx: Index, cut) -> str:
+    r = resolve(ref, tl, idx, cut)
+    sid = tl["sections"][r["index"]]["items"][0] if r["kind"] == "section" else (r["sid"] if r["kind"] == "words" else r["ids"][0])
+    if not locate(tl, sid):
+        raise ValueError(f"{sid} 不在成片里")
+    return sid
+
+
+def op_fx(tl: dict, idx: Index, cut, *, kind: str, refs=None, at: str | None = None, **kw) -> str:
+    from . import fx as FX
+
+    lst = tl.setdefault("fx", [])
+    item: dict = {"kind": kind}
+    item.update({k: v for k, v in kw.items() if v is not None})
+    if kind == "transition":
+        if at in ("段间", "每段之间", "between-sections"):
+            sids = [sec["items"][0] for sec in tl["sections"][1:] if sec["items"]]
+            if not sids:
+                raise ValueError("只有一段，没有段与段之间")
+        else:
+            sids = [_first_sid(at or "", tl, idx, cut)]
+        warn = FX.check(item | {"sid": sids[0]})
+        n = 0
+        for sid in sids:
+            lst[:] = [f for f in lst if not (f["kind"] == "transition" and f["sid"] == sid)]   # 一处只能有一个转场
+            lst.append(dict(item, sid=sid))
+            n += 1
+        msg = f"加转场「{FX.lookup('转场', item['name']).name}」{n} 处" + (f"（{sids[0]} 前）" if n == 1 else "（每段之间）")
+        return msg + ("；" + "；".join(warn) if warn else "")
+    if kind in ("title",):
+        if not at:
+            raise ValueError("标题要说放在哪句：--at S0100 或 @00:05")
+        item["sid"] = _first_sid(at, tl, idx, cut)
+    elif kind in ("filter", "effect", "grade", "zoom", "bgm"):
+        item["ids"] = _ids_of(refs, tl, idx, cut)
+        if kind == "zoom" and item["ids"] == "all":
+            raise ValueError("推镜头要指定范围（一句或几句），全片推不合适")
+    elif kind in ("fade", "subtitle_style"):
+        lst[:] = [f for f in lst if f["kind"] != kind]          # 全片只有一个，新的替换旧的
+    else:
+        raise ValueError(f"不认识的包装：{kind}")
+    if kind == "bgm":
+        from pathlib import Path
+        p = Path(item["file"]).expanduser().resolve()
+        if not p.exists():
+            raise ValueError(f"找不到配乐文件：{p}")
+        item["file"] = str(p)
+    warn = FX.check(item)
+    lst.append(item)
+    return "加" + FX.describe(item) + ("；" + "；".join(warn) if warn else "")
+
+
+def op_fx_remove(tl: dict, idx: Index, cut, *, which) -> str:
+    from . import fx as FX
+
+    lst = tl.setdefault("fx", [])
+    if not lst:
+        raise ValueError("现在没有任何包装效果")
+    names = {"转场": "transition", "滤镜": "filter", "特效": "effect", "调节": "grade", "调色": "grade", "推镜头": "zoom",
+             "标题": "title", "花字": "title", "配乐": "bgm", "音乐": "bgm", "淡入淡出": "fade", "字幕样式": "subtitle_style"}
+    gone = []
+    for w in (which if isinstance(which, list) else [which]):
+        w = str(w)
+        if w.isdigit():
+            i = int(w) - 1
+            if not 0 <= i < len(lst):
+                raise ValueError(f"没有第 {w} 个效果（现在 {len(lst)} 个，talkcut fx 看编号）")
+            gone.append(lst[i])
+        elif w in ("全部", "all"):
+            gone += lst
+        else:
+            k = names.get(w, w)
+            hit = [f for f in lst if f["kind"] == k]
+            if not hit:
+                raise ValueError(f"没有「{w}」类的效果")
+            gone += hit
+    tl["fx"] = [f for f in lst if all(f is not g for g in gone)]
+    return "去掉 " + "；".join(FX.describe(g) for g in gone)
+
+
+def op_namecards(tl: dict, idx: Index, cut, *, cfg_speakers: dict, dur: float = 4.0) -> str:
+    """每个说话人第一次开口时加人名条（名字 + 头衔，头衔用 talkcut speaker --role 设）。"""
+    lst = tl.setdefault("fx", [])
+    lst[:] = [f for f in lst if not (f["kind"] == "title" and f.get("auto") == "namecard")]
+    seen, n = set(), 0
+    order = [sid for sec in tl["sections"] for sid in sec["items"]]
+    for sid in order:
+        spk = idx.by_id[sid]["spk"]
+        if spk in seen:
+            continue
+        seen.add(spk)
+        info = cfg_speakers.get(spk) or {}
+        name = info.get("name") or spk
+        if name == spk:
+            continue     # 还没认人的不加
+        text = name + (f"\n{info['role']}" if info.get("role") else "")
+        lst.append({"kind": "title", "style": "人名条", "sid": sid, "text": text, "dur": dur, "auto": "namecard"})
+        n += 1
+    if not n:
+        raise ValueError("说话人还没起名字，先 talkcut speaker S0 --name 名字 --role 头衔")
+    return f"给 {n} 位说话人加人名条（第一次开口时出现 {dur} 秒）"
+
+
 OPS: dict[str, Callable] = {
     "keep-all": op_keep_all, "rough": op_rough, "delete": op_delete, "restore": op_restore,
     "move": op_move, "split": op_split, "rename": op_rename, "merge": op_merge,
     "camera": op_camera, "fillers": op_fillers, "set": op_set,
+    "fx": op_fx, "fx-remove": op_fx_remove, "namecards": op_namecards,
 }
 
 
@@ -341,6 +462,8 @@ def apply_ops(tl: dict, idx: Index, cfg: dict, ops: list[dict]) -> tuple[dict, l
             raise ValueError(f"没有这个操作：{name}。可用：{', '.join(OPS)}")
         if name == "camera":
             op["cameras"] = list(cfg.get("cameras", {}))
+        if name == "namecards":
+            op["cfg_speakers"] = cfg.get("speakers", {})
         cut = build(tl, idx, cfg) if tl["sections"] else None
         msgs.append(fn(tl, idx, cut, **op))
     return tl, msgs

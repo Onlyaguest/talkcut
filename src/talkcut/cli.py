@@ -190,6 +190,8 @@ def cmd_speaker(a):
         raise SystemExit(f"没有说话人 {a.spk}。现有：{', '.join(sp) or '（还没转写）'}")
     if a.name:
         sp[a.spk]["name"] = a.name
+    if getattr(a, "role", None):
+        sp[a.spk]["role"] = a.role
     if a.camera:
         if a.camera not in cfg["cameras"]:
             raise SystemExit(f"没有机位 {a.camera}。现有：{', '.join(cfg['cameras'])}")
@@ -522,6 +524,83 @@ def cmd_models(a):
     print("✔ 模型就绪")
 
 
+# ---------------- 剪映包装 ----------------
+
+def _fx_edit(a, kind, **kw):
+    _edit(Project.find(), [{"op": "fx", "kind": kind, **kw}], a.m)
+
+
+def cmd_transition(a):
+    _fx_edit(a, "transition", at=a.at, name=a.name, dur=a.dur)
+
+
+def cmd_filter(a):
+    _fx_edit(a, "filter", refs=a.refs or None, name=a.name, strength=a.strength)
+
+
+def cmd_effect(a):
+    _fx_edit(a, "effect", refs=a.refs or None, name=a.name)
+
+
+def cmd_grade(a):
+    if not any(v is not None for v in (a.brightness, a.contrast, a.saturation)):
+        raise SystemExit("至少给一个：--brightness / --contrast / --saturation（-1 到 1，0.1 就很明显）")
+    _fx_edit(a, "grade", refs=a.refs or None, brightness=a.brightness, contrast=a.contrast, saturation=a.saturation)
+
+
+def cmd_zoom(a):
+    _fx_edit(a, "zoom", refs=a.refs, to=a.to)
+
+
+def cmd_title(a):
+    _fx_edit(a, "title", at=a.at, text=a.text, style=a.style, dur=a.dur, offset=a.offset, font=a.font, size=a.size,
+             color=a.color, y=a.y, intro=a.intro, outro=a.outro, loop=a.loop, huazi=a.huazi)
+
+
+def cmd_namecards(a):
+    _edit(Project.find(), [{"op": "namecards", "dur": a.dur}], a.m)
+
+
+def cmd_bgm(a):
+    _fx_edit(a, "bgm", refs=a.refs or None, file=a.file, volume=a.volume, fade=a.fade)
+
+
+def cmd_fade(a):
+    _fx_edit(a, "fade", **{"in": a.fade_in, "out": a.fade_out})
+
+
+def cmd_substyle(a):
+    _fx_edit(a, "subtitle_style", font=a.font, size=a.size, color=a.color, border=a.border, y=a.y, huazi=a.huazi)
+
+
+def cmd_fx(a):
+    from .fx import describe
+
+    proj = Project.find()
+    lst = proj.timeline().get("fx") or [] if proj.state()["head"] else []
+    if not lst:
+        print("现在没有包装效果（转场、滤镜、标题、配乐…）")
+    for i, f in enumerate(lst, 1):
+        print(f"{i}. {describe(f)}")
+
+
+def cmd_fx_remove(a):
+    _edit(Project.find(), [{"op": "fx-remove", "which": a.which}], a.m)
+
+
+def cmd_fx_list(a):
+    from .fx import CATALOG, catalog
+
+    if not a.category:
+        print("可查的类别：" + "、".join(CATALOG) + "。例：talkcut fx-list 转场 叠化")
+        return
+    rows = catalog(a.category, a.keyword or "", a.limit)
+    if not rows:
+        print("没有对得上的，换个关键词")
+    print("  ".join(f"{n}{'（会员）' if v else ''}" for n, v in rows))
+    print(f"（共列 {len(rows)} 个；不带「会员」的不开剪映会员也能导出）")
+
+
 # ---------------- 参数 ----------------
 
 def build_parser() -> argparse.ArgumentParser:
@@ -557,6 +636,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = add("speaker", cmd_speaker, "认人：talkcut speaker S0 --name 主持人名字 --camera A")
     s.add_argument("spk")
     s.add_argument("--name")
+    s.add_argument("--role", help="头衔，人名条第二行用")
     s.add_argument("--camera")
 
     s = add("transcribe", cmd_transcribe, "转写（FunASR，结果缓存，不重复转）")
@@ -630,6 +710,65 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("end")
     s.add_argument("--src", action="store_true")
     s.add_argument("--camera")
+
+    # ---- 剪映包装（都能撤回，跟着句子走）----
+    s = add("transition", cmd_transition, "转场：talkcut transition S0100 叠化 [--dur 0.5] / transition 段间 叠化（每段之间）", True)
+    s.add_argument("at", help="加在哪句前面：S0100 / @03:12 / 段3 / 段间")
+    s.add_argument("name", nargs="?", default="叠化", help="剪映转场名（fx-list 转场 可查），默认叠化")
+    s.add_argument("--dur", type=float, help="秒")
+    s = add("filter", cmd_filter, "滤镜：talkcut filter 暖食 [范围…] [--strength 60]（不写范围=全片）", True)
+    s.add_argument("name")
+    s.add_argument("refs", nargs="*")
+    s.add_argument("--strength", type=float, default=100, help="0–100")
+    s = add("effect", cmd_effect, "画面特效：talkcut effect 暗角 [范围…]", True)
+    s.add_argument("name")
+    s.add_argument("refs", nargs="*")
+    s = add("grade", cmd_grade, "调节：talkcut grade [范围…] --brightness 0.05 --contrast 0.05 --saturation 0.1", True)
+    s.add_argument("refs", nargs="*")
+    s.add_argument("--brightness", type=float)
+    s.add_argument("--contrast", type=float)
+    s.add_argument("--saturation", type=float)
+    s = add("zoom", cmd_zoom, "慢慢推近：talkcut zoom S0100-S0103 [--to 1.15]", True)
+    s.add_argument("refs", nargs="+")
+    s.add_argument("--to", type=float, default=1.15)
+    s = add("title", cmd_title, "加字：talkcut title \"文字\" --at S0100 [--style 标题|人名条|金句|章节] [--dur 3] [--font 得意黑] [--huazi 花字ID]", True)
+    s.add_argument("text")
+    s.add_argument("--at", required=True)
+    s.add_argument("--style", default="标题", choices=["标题", "人名条", "金句", "章节"])
+    s.add_argument("--dur", type=float)
+    s.add_argument("--offset", type=float, help="比那句开口晚几秒出现")
+    s.add_argument("--font")
+    s.add_argument("--size", type=float)
+    s.add_argument("--color", help="#RRGGBB")
+    s.add_argument("--y", type=float, help="上下位置 -1（底）到 1（顶）")
+    s.add_argument("--intro", help="文字入场动画，「无」=不要")
+    s.add_argument("--outro", help="文字出场动画，「无」=不要")
+    s.add_argument("--loop", help="文字循环动画")
+    s.add_argument("--huazi", help="花字 ID（templates/剪映花字.md 里有）")
+    s = add("namecards", cmd_namecards, "每位说话人第一次开口时加人名条（名字+头衔）", True)
+    s.add_argument("--dur", type=float, default=4.0)
+    s = add("bgm", cmd_bgm, "配乐：talkcut bgm 音乐.mp3 [范围…] [--volume 0.2] [--fade 2]（压在人声下面）", True)
+    s.add_argument("file")
+    s.add_argument("refs", nargs="*")
+    s.add_argument("--volume", type=float, default=0.2, help="0–1，人声底下 0.15–0.25 合适")
+    s.add_argument("--fade", type=float, default=2.0)
+    s = add("fade", cmd_fade, "片头淡入、片尾淡出：talkcut fade --in 1 --out 1.5", True)
+    s.add_argument("--in", dest="fade_in", type=float, default=1.0)
+    s.add_argument("--out", dest="fade_out", type=float, default=1.5)
+    s = add("subtitle-style", cmd_substyle, "字幕样式：talkcut subtitle-style --font 得意黑 --size 7 --color #FFFFFF --border --y -0.8 [--huazi ID]", True)
+    s.add_argument("--font")
+    s.add_argument("--size", type=float)
+    s.add_argument("--color")
+    s.add_argument("--border", action="store_true")
+    s.add_argument("--y", type=float)
+    s.add_argument("--huazi")
+    add("fx", cmd_fx, "列出现在加了哪些包装（带编号）")
+    s = add("fx-remove", cmd_fx_remove, "去掉包装：talkcut fx-remove 3 / fx-remove 转场 / fx-remove 全部", True)
+    s.add_argument("which", nargs="+")
+    s = add("fx-list", cmd_fx_list, "查剪映素材库名字：talkcut fx-list 转场 叠化 / fx-list 滤镜 暖 / fx-list 字体")
+    s.add_argument("category", nargs="?")
+    s.add_argument("keyword", nargs="?")
+    s.add_argument("--limit", type=int, default=80)
     add("doctor", cmd_doctor, "检查安装是否正常")
     return p
 

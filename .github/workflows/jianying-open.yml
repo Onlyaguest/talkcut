@@ -1,0 +1,130 @@
+name: 剪映打开草稿验证
+# 干净虚拟机上装官方剪映专业版 11.8 → 剪辑台生成一份带全套包装的草稿 → 剪映启动、打开 → 截图
+on:
+  workflow_dispatch:
+    inputs:
+      oses:
+        description: 要测的系统（JSON 列表）
+        default: '["macos-latest", "windows-latest"]'
+      click:
+        description: 打开草稿时点击的位置（x,y，按截图像素；空=只截图）
+        default: ''
+
+jobs:
+  open:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.oses) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: 装剪辑台的 Python 环境
+        shell: bash
+        run: |
+          curl -LsSf https://astral.sh/uv/0.13.8/install.sh | sh
+          echo "$HOME/.local/bin" >> $GITHUB_PATH
+          echo "$USERPROFILE/.local/bin" >> $GITHUB_PATH
+      - name: uv sync
+        shell: bash
+        run: uv sync --frozen --no-dev
+
+      # ---------------- Windows ----------------
+      - name: 装剪映（Windows）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          New-Item -ItemType Directory -Force shots | Out-Null
+          Invoke-WebRequest "https://lf3-package.vlabstatic.com/obj/faceu-packages/Jianying_11_8_0_14778_jianyingpro_0_creatortool.exe" -OutFile "$env:RUNNER_TEMP\jy.exe"
+          $p = Start-Process "$env:RUNNER_TEMP\jy.exe" -ArgumentList '/S' -PassThru
+          if (-not $p.WaitForExit(1200000)) { Write-Host "安装程序 20 分钟还没退出" }
+          powershell -File tests\ci\shot.ps1 shots\w0-安装后.png
+          $exe = Get-ChildItem $env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)} -Recurse -Filter JianyingPro.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { throw "没找到 JianyingPro.exe" }
+          Write-Host "剪映：$($exe.FullName)"
+          "JY=$($exe.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: 第一次启动剪映（Windows）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Start-Process $env:JY
+          Start-Sleep 60
+          powershell -File tests\ci\shot.ps1 shots\w1-第一次启动.png
+          Get-Process | Where-Object { $_.MainWindowTitle } | Format-Table Name, MainWindowTitle -AutoSize | Out-String -Width 200
+          $d = Get-ChildItem $env:LOCALAPPDATA -Recurse -Directory -Filter com.lveditor.draft -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $d) { $d = New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\JianyingPro\User Data\Projects\com.lveditor.draft" }
+          Write-Host "草稿文件夹：$($d.FullName)"
+          "DRAFTS=$($d.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          Get-Process | Where-Object { $_.Name -like '*Jianying*' -or $_.Name -like '*VEDetector*' } | Stop-Process -Force
+          Start-Sleep 5
+      - name: 生成草稿并重新打开剪映（Windows）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:PYTHONUTF8 = "1"
+          uv run python tests/jianying_draft.py "$env:RUNNER_TEMP\jdwork" "$env:DRAFTS"
+          Get-ChildItem "$env:DRAFTS" | Format-Table Name, LastWriteTime
+          Start-Process $env:JY
+          Start-Sleep 60
+          powershell -File tests\ci\shot.ps1 shots\w2-草稿列表.png
+          if ("${{ inputs.click }}") {
+            $xy = "${{ inputs.click }}".Split(",")
+            Add-Type @"
+          using System; using System.Runtime.InteropServices;
+          public class M { [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+          [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,UIntPtr e); }
+          "@
+            [M]::SetCursorPos([int]$xy[0], [int]$xy[1]); Start-Sleep 1
+            [M]::mouse_event(2,0,0,0,[UIntPtr]::Zero); [M]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+            Start-Sleep 45
+            powershell -File tests\ci\shot.ps1 shots\w3-打开草稿.png
+          }
+
+      # ---------------- Mac ----------------
+      - name: 装剪映（Mac）
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p shots
+          curl -L --retry 3 -o "$RUNNER_TEMP/jy.dmg" "https://lf3-package.vlabstatic.com/obj/faceu-packages/Jianying_11_8_0_13482_jianyingpro_0_creatortool_nosandbox.dmg"
+          hdiutil attach -nobrowse -mountpoint /Volumes/jy "$RUNNER_TEMP/jy.dmg"
+          ls /Volumes/jy
+          app=$(ls -d /Volumes/jy/*.app | head -1)
+          cp -R "$app" /Applications/
+          echo "JYAPP=/Applications/$(basename "$app")" >> $GITHUB_ENV
+          hdiutil detach /Volumes/jy || true
+      - name: 第一次启动剪映（Mac）
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          open -a "$JYAPP"; sleep 60
+          screencapture -x shots/m1-第一次启动.png || true
+          d=$(find "$HOME/Movies" "$HOME/Library" -type d -name com.lveditor.draft 2>/dev/null | head -1)
+          [ -n "$d" ] || { d="$HOME/Movies/JianyingPro/User Data/Projects/com.lveditor.draft"; mkdir -p "$d"; }
+          echo "草稿文件夹：$d"; echo "DRAFTS=$d" >> $GITHUB_ENV
+          pkill -f "$(basename "$JYAPP" .app)" || true; pkill -i jianying || true; sleep 5
+      - name: 生成草稿并重新打开剪映（Mac）
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          uv run python tests/jianying_draft.py "$RUNNER_TEMP/jdwork" "$DRAFTS"
+          ls -la "$DRAFTS"
+          open -a "$JYAPP"; sleep 60
+          screencapture -x shots/m2-草稿列表.png || true
+          if [ -n "${{ inputs.click }}" ]; then
+            x=${{ inputs.click }}; brew install cliclick >/dev/null 2>&1 || true
+            cliclick "dc:${x}" || true; sleep 45
+            screencapture -x shots/m3-打开草稿.png || true
+          fi
+
+      - name: 留下截图和草稿
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jianying-${{ matrix.os }}
+          path: |
+            shots/
+            ${{ env.DRAFTS }}/
+          if-no-files-found: warn

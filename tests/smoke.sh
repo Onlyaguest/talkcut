@@ -55,10 +55,30 @@ $TC redo
 $TC checkout 2
 $TC history
 
+step "剪映包装（转场、滤镜、调节、标题、人名条、推镜头、配乐、淡入淡出、字幕样式）"
+$TC speaker S0 --role 测试头衔
+$TC fx-list 转场 叠化
+$TC split S0010 --name 第二段 -m "分一段"
+$TC transition 段间 叠化 -m "每段之间加转场"
+$TC filter 暖食 --strength 50 -m "整体调暖一点"
+$TC grade --saturation 0.08 -m "颜色浓一点"
+$TC namecards -m "加人名条"
+$TC title "样例标题" --at 段1 --style 章节 -m "加章节标题"
+$TC zoom S0003 -m "这句慢慢推近"
+$TC effect 暗角 S0004 -m "这句加暗角"
+$TC bgm 样例访谈.mp4 --volume 0.1 -m "配乐（用样例自己的声音代替）"
+$TC fade --in 1 --out 1.5 -m "开头淡入结尾淡出"
+$TC subtitle-style --font 思源中宋 --border -m "字幕换字体"
+$TC fx
+$TC fx-remove 特效 -m "暗角不要了"
+$TC undo
+
 step "剪映草稿"
 D=$(head -1 剪辑工程/输出/剪映草稿位置.txt | tr -d '\r')
 echo "草稿：$D"
-test -s "$D/draft_content.json" || test -s "$D/draft_info.json"
+test -s "$D/draft_content.json" && test -s "$D/draft_info.json"
+grep -q '"type": "filter"\|"type":"filter"' "$D/draft_content.json" && echo "  ✔ 草稿里有滤镜轨"
+grep -q '叠化' "$D/draft_content.json" && echo "  ✔ 草稿里有转场"
 
 step "mp4 预览 + XML + 字幕"
 $TC render --subs
