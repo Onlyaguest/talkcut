@@ -12,6 +12,7 @@
 - GE = kurbaitaev/ghost-editor @ce172726 · MIT（`references/take-selection.md`）
 - FC = modelscope/FunClip @cdcb53fe · MIT（`funclip/launch.py`）
 - PJ = GuanYixuan/pyJianYingDraft @1e228479 · Apache-2.0
+- PC = Panghugo/podcast-cut · MIT（四步粗剪、锁定、短回应保护）；ZS = zsjie/freeform-talking-head-skills · MIT（通读稿）；PE = zhuzimuqwe1995-web/podcast-editing-v2 · MIT（学人改过的版本）。详见 `参考资料/2026-11-17_开源剪辑工程补充调研.md`
 
 ---
 
@@ -35,6 +36,8 @@
 
 ## 三、删什么、留什么（粗剪规则）
 
+- **问答保持对应**：挪动后不能改变指代，不能把不同条件下的回答拼成一个新判断；有歧义就保留（PC）。
+- **对谈里的短回应（「对」「是的」）别删光**，那是节奏（PC）。
 - **谨慎删除**：有信息量的句子不删；只删无意义、重复、卡顿的部分（OS 原文三连「谨慎删除！」）。
 - **重复**：同一句说了几遍，留最后一遍；半句停下重说的（「能把，能把公…能把」），删前面那遍，从第二遍开头接（CS；OS；GE「后面的 take 优先，人会越说越顺」）。
 - **一口气说完的一串，整串留**：别为了每句挑最好的切四刀，一刀就够（GE）。
