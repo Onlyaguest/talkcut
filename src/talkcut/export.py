@@ -342,12 +342,22 @@ def write_draft(proj: Project, cut: Cut, idx: Index, tl: dict, version: int) -> 
 
 # ---------------- PR / 达芬奇 XML ----------------
 
-def write_xml(proj: Project, cut: Cut, out: Path) -> Path:
+def write_xml(proj: Project, cut: Cut, out: Path, tl: dict | None = None, idx: Index | None = None) -> Path:
+    """达芬奇 / PR / FCP7 都能导入的 XML（FCP7 xmeml）。
+
+    带过去的：按机位切好的画面、对白、配乐（按音量）、章节之间的叠化转场、
+    段落 / 标题 / 人名条 / 金句做成时间线标记（名字就是文字）。字幕另出一份 SRT，两边都能导入。
+    带不过去的：剪映的滤镜和特效名、虚拟近景的放大、文字样式和花字（各软件格式不通），见交付包里的说明。
+    """
     import opentimelineio as otio
+
+    from . import fx as FX
+    from . import media
 
     cfg = proj.config()
     fps = cut.fps
-    tl = otio.schema.Timeline(name=cfg["name"])
+    fxl = (tl or {}).get("fx") or []
+    otl = otio.schema.Timeline(name=cfg["name"])
     vtrack = otio.schema.Track(name="画面", kind=otio.schema.TrackKind.Video)
     atrack = otio.schema.Track(name="对话", kind=otio.schema.TrackKind.Audio)
 
@@ -359,12 +369,29 @@ def write_xml(proj: Project, cut: Cut, out: Path) -> Path:
             target_url=Path(path).resolve().as_uri(),
             available_range=otio.opentime.TimeRange(rt(0), rt(dur)))
 
-    from . import media
     durs = {cam: media.info(c["file"])["duration"] for cam, c in cfg["cameras"].items()}
+
+    # 转场：章节开头那句前面的剪点（和剪映草稿同一套规则）
+    trans_at: dict[int, tuple[str, float]] = {}
+    for f in fxl:
+        if f["kind"] == "transition":
+            t0 = FX.sentence_start(cut, f["sid"])
+            pc = next((p for p in cut.pieces if t0 is not None and p.out_s - 0.01 <= t0 < p.out_e), None)
+            if pc is not None:
+                trans_at[round(pc.out_s * fps)] = (f["name"], float(f.get("dur") or 0.5))
+
     for at in cut.atoms:
         c = cfg["cameras"][at.camera]
         n = round((at.out_e - at.out_s) * fps)
-        clip = otio.schema.Clip(name=f"{at.camera}", media_reference=ref(c["file"], durs[at.camera]),
+        start_f = round(at.out_s * fps)
+        if start_f in trans_at and len(vtrack) and isinstance(vtrack[-1], otio.schema.Clip):
+            name, d = trans_at.pop(start_f)
+            half = max(1, round(d * fps / 2))
+            vtrack.append(otio.schema.Transition(
+                name=f"叠化（剪映里是「{name}」）", transition_type=otio.schema.TransitionTypes.SMPTE_Dissolve,
+                in_offset=otio.opentime.RationalTime(half, fps), out_offset=otio.opentime.RationalTime(half, fps)))
+        label = at.camera + ("（放大）" if c.get("zoom") else "")
+        clip = otio.schema.Clip(name=label, media_reference=ref(c["file"], durs[at.camera]),
                                 source_range=otio.opentime.TimeRange(rt(at.src_s + float(c.get("offset", 0))),
                                                                      otio.opentime.RationalTime(n, fps)))
         vtrack.append(clip)
@@ -374,11 +401,89 @@ def write_xml(proj: Project, cut: Cut, out: Path) -> Path:
         n = round((pc.out_e - pc.out_s) * fps)
         atrack.append(otio.schema.Clip(name="对话", media_reference=ref(master, mdur),
                                        source_range=otio.opentime.TimeRange(rt(pc.src_s), otio.opentime.RationalTime(n, fps))))
-    tl.tracks.append(vtrack)
-    tl.tracks.append(atrack)
+    otl.tracks.append(vtrack)
+    otl.tracks.append(atrack)
+
+    # 配乐：单独一条音轨，循环铺满范围
+    for f in fxl:
+        if f["kind"] != "bgm" or not Path(f["file"]).exists():
+            continue
+        bpath = bgm_audio(proj, Path(f["file"]))
+        bd = media.info(bpath)["duration"]
+        btrack = otio.schema.Track(name=f"配乐（音量 {f.get('volume', 0.25)}，进软件后自己拉低）", kind=otio.schema.TrackKind.Audio)
+        cursor = 0.0
+        for a, b in FX.ranges(cut, f.get("ids")):
+            if a - cursor > 1 / fps:
+                btrack.append(otio.schema.Gap(source_range=otio.opentime.TimeRange(rt(0), rt(a - cursor))))
+            t = a
+            while t < b - 0.05:
+                d = min(b - t, bd)
+                k = sum(1 for x in btrack if isinstance(x, otio.schema.Clip)) + 1
+                btrack.append(otio.schema.Clip(name=f"配乐 {k}", media_reference=ref(str(bpath), bd),
+                                               source_range=otio.opentime.TimeRange(rt(0), rt(d))))
+                t += d
+            cursor = b
+        otl.tracks.append(btrack)
+
+    # 标记：段落、标题、人名条、金句（达芬奇 / PR 里都显示成时间线上的标记，文字在标记名里）
+    def mark(name: str, t: float, d: float, color: str):
+        otl.tracks.markers.append(otio.schema.Marker(
+            name=name, color=color,
+            marked_range=otio.opentime.TimeRange(rt(t), rt(max(1 / fps, d)))))
+    if tl:
+        for sec, (a, b) in zip(tl["sections"], cut.section_ranges):
+            if b > a:
+                mark(f"【段落】{sec['name']}", a, b - a, otio.schema.MarkerColor.BLUE)
+    for f in fxl:
+        if f["kind"] == "title":
+            t0 = FX.sentence_start(cut, f["sid"])
+            if t0 is not None:
+                p = FX.TEXT_PRESETS.get(f.get("style", "标题"), FX.TEXT_PRESETS["标题"])
+                mark(f"【{f.get('style', '标题')}】{f['text'].replace(chr(10), ' / ')}", t0 + float(f.get("offset", 0)),
+                     float(f.get("dur") or p["dur"]), otio.schema.MarkerColor.YELLOW)
+
     out.parent.mkdir(parents=True, exist_ok=True)
-    otio.adapters.write_to_file(tl, str(out), adapter_name="fcp_xml")
+    otio.adapters.write_to_file(otl, str(out), adapter_name="fcp_xml")
+    # 达芬奇 18.5 起还能直接导入 OTIO（文件 → 导入 → 时间线），同一份时间线再存一份
+    otio.adapters.write_to_file(otl, str(out.with_suffix(".otio")), adapter_name="otio_json")
     return out
+
+
+def write_nle_package(proj: Project, cut: Cut, idx: Index, tl: dict, version: int) -> Path:
+    """给达芬奇 / PR 的交付包：时间线 XML + 字幕 SRT + 一页说明。"""
+    from . import fx as FX
+
+    st = settings_of(tl)
+    d = proj.out_dir / f"达芬奇PR交付包_第{version}版"
+    d.mkdir(parents=True, exist_ok=True)
+    write_xml(proj, cut, d / "时间线.xml", tl, idx)
+    write_srt(d / "字幕.srt", captions(cut, idx, int(st.get("sub_max_chars") or 18), tl.get("text_fix")))
+    fxl = tl.get("fx") or []
+    lost = [FX.describe(f) for f in fxl if f["kind"] in ("filter", "effect", "grade", "zoom", "fade", "subtitle_style")]
+    lost += [FX.describe(f) + "（只带过去文字和时间，样式要在软件里做）" for f in fxl if f["kind"] == "title"]
+    cams = [c for c, v in proj.config()["cameras"].items() if v.get("zoom")]
+    lines = [
+        f"# 达芬奇 / PR 交付包 · 第 {version} 版 · 成片 {fmt_t(cut.duration)}", "",
+        "## 怎么打开", "",
+        "- **达芬奇**：文件 → 导入 → 时间线 → 选「时间线.xml」（勾上「自动导入源片段到媒体池」；达芬奇 18.5 以上也可以选「时间线.otio」）。字幕：在媒体池里导入「字幕.srt」，拖到时间线上方。",
+        "- **PR**：文件 → 导入 → 选「时间线.xml」，会生成一个序列。字幕：文件 → 导入「字幕.srt」，拖到时间线上，生成字幕轨。",
+        "- 素材要在原来的位置（xml 里记的是素材的绝对路径）；换了电脑或盘符，软件会提示离线，「重新链接」到素材文件夹就行。", "",
+        "## 带过去了的", "",
+        f"- 按机位切好的画面（{len(cut.atoms)} 段）、对白（{len(cut.pieces)} 段，每个剪点就是剪映里的那个剪点）",
+        f"- 章节之间的转场（xml 里统一写成叠化 / Cross Dissolve）：{sum(1 for f in fxl if f['kind'] == 'transition')} 处",
+        f"- 配乐：单独一条音轨" if any(f["kind"] == "bgm" for f in fxl) else "- 配乐：没加",
+        "- 段落、标题、人名条、金句：做成时间线标记（蓝色 = 段落，黄色 = 字），标记名就是要上屏的文字",
+        "- 字幕：字幕.srt（已经按剪辑后的时间排好，错字已改）", "",
+        "## 带不过去、要在软件里补的", "",
+    ]
+    lines += [f"- {x}" for x in lost] or ["- 无"]
+    if cams:
+        lines.append(f"- 机位 {'、'.join(cams)} 是同一画面放大出来的「虚拟近景」，xml 里是原画面（片段名带「放大」），在软件里给这些片段设缩放")
+    lines += ["- 配乐的音量和淡入淡出（xml 里是原音量）", "",
+              "原因：滤镜、特效、花字、文字样式在剪映、达芬奇、PR 里各是各的格式，通用时间线（FCP7 XML）里没有对应的写法；"
+              "调色、字幕样式建议在达芬奇 / PR 里做成预设，以后每期套用。"]
+    (d / "说明.md").write_text("\n".join(lines), encoding="utf-8")
+    return d
 
 
 # ---------------- 剪辑单（人读） ----------------

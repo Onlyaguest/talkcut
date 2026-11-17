@@ -426,14 +426,18 @@ def cmd_render(a):
 
 
 def cmd_xml(a):
-    from .export import write_xml
+    from .export import write_nle_package, write_xml
 
     proj = Project.find()
     cfg, idx = _load(proj)
-    out = Path(a.o) if a.o else proj.out_dir / f"时间线_第{proj.state()['head']}版.xml"
-    write_xml(proj, build(proj.timeline(), idx, cfg), out)
-    print(f"✔ PR / 达芬奇 / FCP7 都能导入的 XML：{out}")
-
+    tl = proj.timeline()
+    cut = build(tl, idx, cfg)
+    if a.o:
+        print(f"✔ {write_xml(proj, cut, Path(a.o), tl, idx)}")
+        return
+    d = write_nle_package(proj, cut, idx, tl, proj.state()["head"])
+    print(f"✔ 达芬奇 / PR 交付包：{d}")
+    print("  时间线.xml（达芬奇、PR、FCP7 都能导入）+ 字幕.srt + 说明.md（哪些带过去了、哪些要在软件里补）")
 
 def cmd_srt(a):
     from .export import captions, write_srt
@@ -710,7 +714,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--full", action="store_true")
     s.add_argument("--subs", action="store_true", help="把字幕烧进画面")
     s.add_argument("-o")
-    s = add("xml", cmd_xml, "出 PR / 达芬奇能导入的 XML 时间线")
+    s = add("xml", cmd_xml, "出达芬奇 / PR 交付包：时间线 XML（画面、对白、配乐、转场、标记）+ 字幕 SRT + 说明")
     s.add_argument("-o")
     add("srt", cmd_srt, "单独出字幕 SRT")
     s = add("analyze-ref", cmd_analyze_ref, "拆解样片的节奏：talkcut analyze-ref 样片.mp4")
