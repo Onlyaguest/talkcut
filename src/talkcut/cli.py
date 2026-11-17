@@ -11,6 +11,7 @@ talkcut help 看全部命令。常用：
 from __future__ import annotations
 
 import argparse
+import time
 import json
 import os
 import sys
@@ -513,6 +514,15 @@ def cmd_doctor(a):
     r = models_ready()
     print(("✔" if r else "✘") + f" FunASR 中文模型{'已下载' if r else '还没下载：运行 talkcut models'}")
     ok = ok and r
+    from .browser import find_browser
+    b = find_browser()
+    print(f"{'✔' if b else '·'} 浏览器（扒抖音、小红书、视频号参考片用）：{b or '没找到 Chrome / Edge，扒抖音和视频号前要装一个'}")
+    try:
+        import yt_dlp
+        print(f"✔ yt-dlp {yt_dlp.version.__version__}")
+    except Exception as e:
+        print(f"✘ yt-dlp：{e}")
+        ok = False
     from .export import default_draft_dir
     d = default_draft_dir()
     print(f"{'✔' if d else '·'} 剪映草稿文件夹：{d or '没找到（装了剪映并打开过一次后会有；也可以 init 时用 --draft-dir 指定）'}")
@@ -600,6 +610,53 @@ def cmd_fix_text(a):
             raise SystemExit(f"写成 错字=正字，例：talkcut fix-text 天机=天玑。看不懂：{kv}")
         pairs[old] = new
     _edit(Project.find(), [{"op": "fix-text", "pairs": pairs}], a.m)
+
+
+def _ref_root() -> Path:
+    from .project import PROJECT_DIRNAME
+
+    cwd = Path.cwd()
+    for c in [cwd, *cwd.parents]:
+        if (c / PROJECT_DIRNAME / "project.json").exists():
+            return c / "参考"
+        if c.name == PROJECT_DIRNAME:
+            return c.parent / "参考"
+    return cwd / "参考"
+
+
+def cmd_ref(a):
+    from . import refs
+
+    root = _ref_root()
+    if a.action == "list":
+        if not root.exists():
+            print("还没有参考片。talkcut ref add <抖音/小红书/视频号/B站链接或本地文件>")
+            return
+        for d in sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")):
+            info = json.loads((d / "信息.json").read_text(encoding="utf-8")) if (d / "信息.json").exists() else {}
+            print(f"- {d.name}  点赞 {info.get('点赞', '—')}  {d / '拆解.md'}")
+        return
+    text = " ".join(a.text)
+    if not text:
+        raise SystemExit("把链接、分享口令或本地文件路径跟在后面：talkcut ref add https://v.douyin.com/xxxx/")
+    try:
+        p = refs.add(text, root, a.speakers)
+    except refs.RefError as e:
+        raise SystemExit(f"✘ {e}")
+    print(f"✔ 参考片拆好了：{p}")
+    print(f"  同目录有 画面联系表.jpg、开头10秒.jpg、视频、信息.json。读完拆解.md 和两张图，再跟她聊能仿什么。")
+
+
+def cmd_hot(a):
+    from . import refs
+
+    text = refs.hot(a.keyword)
+    root = _ref_root()
+    root.mkdir(parents=True, exist_ok=True)
+    out = root / f"热点_{time.strftime('%Y%m%d_%H%M')}.md"
+    out.write_text(text, encoding="utf-8")
+    print(text[:3000])
+    print(f"\n（全文存在 {out}）")
 
 
 def cmd_fx_list(a):
@@ -785,6 +842,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("category", nargs="?")
     s.add_argument("keyword", nargs="?")
     s.add_argument("--limit", type=int, default=80)
+    # ---- 参考片和热点 ----
+    s = add("ref", cmd_ref, "扒参考片：talkcut ref add <抖音/小红书/视频号/B站/YouTube 链接、分享口令或本地文件>；talkcut ref list")
+    s.add_argument("action", choices=["add", "list"])
+    s.add_argument("text", nargs="*")
+    s.add_argument("--speakers", type=int)
+    s = add("hot", cmd_hot, "热点速览：抖音热榜 + B站热门 [+ B站按关键词搜]：talkcut hot [关键词]")
+    s.add_argument("keyword", nargs="?")
     add("doctor", cmd_doctor, "检查安装是否正常")
     return p
 
