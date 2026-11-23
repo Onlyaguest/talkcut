@@ -6,6 +6,9 @@ on:
       clicks:
         description: 跑脚本前依次做的 cliclick 动作（如 dc:500,300 空格隔开；空=不点）
         default: ''
+      netdeny_xy:
+        description: 本地网络权限弹窗 Don't Allow 位置
+        default: '453,339'
       continue_xy:
         description: 欢迎页 Continue 按钮位置
         default: '593,621'
@@ -72,6 +75,8 @@ jobs:
           done
           pgrep -f "DaVinci Resolve Welcome" >/dev/null && { echo "欢迎页还在，关掉"; pkill -f "DaVinci Resolve Welcome" || true; }
           sleep 30; screencapture -x shots/2-项目管理器.png || true
+          # 「允许查找本地网络设备」弹窗：点 Don't Allow
+          cliclick c:${{ inputs.netdeny_xy }} || true; sleep 10; screencapture -x shots/2-关网络弹窗后.png || true
           osascript -e 'tell application "DaVinci Resolve" to activate' || true; sleep 5
           osascript -e 'tell application "System Events" to get name of every process whose visible is true' || true
           osascript -e 'tell application "System Events" to tell process "Resolve" to get name of every window' || true
@@ -81,7 +86,7 @@ jobs:
           lib="/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/Libraries/Fusion/fusionscript.so"
           ls -la "$lib" || true
           RESOLVE_SCRIPT_LIB="$lib" PYTHONPATH="/Library/Application Support/Blackmagic Design/DaVinci Resolve/Developer/Scripting/Modules" \
-            timeout 120 python3 -c "
+            perl -e 'alarm 120; exec @ARGV' python3 -c "
           import DaVinciResolveScript as d
           r=d.scriptapp('Resolve'); print('外部脚本连上：', bool(r))
           if r:
