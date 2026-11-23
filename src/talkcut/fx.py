@@ -141,6 +141,33 @@ def sentence_start(cut, sid: str) -> float | None:
     return None
 
 
+def title_spans(cut, fxl: list[dict]) -> tuple[list[tuple[float, float, dict]], list[str]]:
+    """标题 / 人名条 / 金句 / 章节在成片里的 (开始, 结束, fx)。规则和剪映草稿一样：
+    同一轨不重叠，后一个顶掉前一个的尾巴；人名条单独一轨。返回 (能放的, 放不了的说明)。"""
+    titles, skipped = [], []
+    for f in fxl:
+        if f["kind"] != "title":
+            continue
+        t0 = sentence_start(cut, f["sid"])
+        if t0 is None:
+            skipped.append(describe(f) + "（那句已经删了）")
+            continue
+        p = TEXT_PRESETS.get(f.get("style", "标题"), TEXT_PRESETS["标题"])
+        a = max(0.0, t0 + float(f.get("offset", 0)))
+        titles.append([a, min(cut.duration, a + float(f.get("dur") or p["dur"])), f])
+    out = []
+    for track in ("人名条", "标题"):
+        tt = sorted([x for x in titles if (x[2].get("style") == "人名条") == (track == "人名条")], key=lambda x: x[0])
+        for i in range(len(tt) - 1):
+            tt[i][1] = min(tt[i][1], tt[i + 1][0] - 0.01)
+        for a, b, f in tt:
+            if b - a < 0.3:
+                skipped.append(describe(f) + "（和下一个挨得太近）")
+                continue
+            out.append((a, b, f))
+    return sorted(out, key=lambda x: x[0]), skipped
+
+
 def describe(fx: dict) -> str:
     k = fx["kind"]
     scope = "全片" if fx.get("ids") in (None, "all") else (

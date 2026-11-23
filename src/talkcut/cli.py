@@ -420,7 +420,20 @@ def cmd_render(a):
     srt = write_srt(proj.out_dir / "字幕.srt", captions(cut, idx, int(settings_of(tl).get("sub_max_chars") or 18), tl.get("text_fix")))
     out = Path(a.o) if a.o else proj.out_dir / f"{'成片' if a.full else '预览'}_第{proj.state()['head']}版.mp4"
     print(f"· 渲染 {len(cut.atoms)} 个画面小段、{len(cut.pieces)} 个声音片段…")
-    render(proj, cut, out, full=a.full, srt=srt if a.subs else None)
+    ass, n_titles = None, 0
+    if not a.no_titles:   # 预览里也画出标题 / 人名条 / 金句 / 章节（近似样式，以剪映里为准）
+        from .export import captions as _caps
+        from .render import overlay_ass
+        cfgc = proj.config()
+        H = int(cfgc["canvas"]["height"]) if a.full else 720
+        W = int(cfgc["canvas"]["width"]) if a.full else int(round(cfgc["canvas"]["width"] * 720 / cfgc["canvas"]["height"] / 2)) * 2
+        caps = _caps(cut, idx, int(settings_of(tl).get("sub_max_chars") or 18), tl.get("text_fix")) if a.subs else None
+        ass, n_titles = overlay_ass(cut, tl.get("fx") or [], W, H, proj.out_dir / "预览叠字.ass", caps)
+        if not n_titles and not a.subs:
+            ass = None
+    render(proj, cut, out, full=a.full, srt=srt if a.subs else None, ass=ass)
+    if n_titles:
+        print(f"· 预览里画了 {n_titles} 个标题/人名条/金句/章节（位置照剪映预设折算，字体和动画以剪映里为准）")
     from . import media
     d = media.info(out)["duration"]
     print(f"✔ {out}（{fmt_t(d)}，时间线算的是 {fmt_t(cut.duration)}）；字幕另存 {srt.name}")
@@ -770,6 +783,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = add("render", cmd_render, "出 mp4：默认 720p 预览；--full 原画质")
     s.add_argument("--full", action="store_true")
     s.add_argument("--subs", action="store_true", help="把字幕烧进画面")
+    s.add_argument("--no-titles", action="store_true", help="预览里不画标题/人名条/金句/章节")
     s.add_argument("-o")
     s = add("xml", cmd_xml, "出达芬奇 / PR 交付包：时间线 XML（画面、对白、配乐、转场、标记）+ 字幕 SRT + 说明")
     s.add_argument("-o")

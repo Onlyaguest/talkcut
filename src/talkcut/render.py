@@ -50,8 +50,68 @@ def ensure_proxies(proj: Project) -> None:
         media.make_proxy(c["file"], dst)
 
 
+def _ass_time(t: float) -> str:
+    cs = int(round(max(0.0, t) * 100))
+    return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
+
+
+def _ass_color(hexc: str | None, alpha: int = 0) -> str:
+    c = (hexc or "#FFFFFF").lstrip("#")
+    return f"&H{alpha:02X}{c[4:6]}{c[2:4]}{c[0:2]}".upper()
+
+
+def _ass_font() -> str:
+    import sys
+
+    return {"darwin": "PingFang SC", "win32": "Microsoft YaHei"}.get(sys.platform, "Noto Sans CJK SC")
+
+
+def overlay_ass(cut: Cut, fxl: list[dict], W: int, H: int, dst: Path,
+                caps: list[tuple[float, float, str]] | None = None) -> tuple[Path, int]:
+    """预览用：把标题 / 人名条 / 金句 / 章节（和可选的字幕）画成一份 ASS，位置、大小照剪映草稿的预设折算。
+    样式只是近似（剪映的花字、动画、字体以剪映里为准），用来在预览里看「什么时候出什么字、压没压脸」。"""
+    from . import fx as FX
+
+    k = H / 1080 * 7          # 剪映字号 1 ≈ 1080p 下 7 像素
+    font = _ass_font()
+    lines = ["[Script Info]", "ScriptType: v4.00+", f"PlayResX: {W}", f"PlayResY: {H}", "WrapStyle: 0", "",
+             "[V4+ Styles]",
+             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
+             "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding"]
+    ss = next((f for f in fxl if f["kind"] == "subtitle_style"), {}) or {}
+    sub_size = float(ss.get("size") or 6) * k
+    sy = float(ss["y"]) if ss.get("y") is not None else -0.8
+    margin = max(10, round(H - H / 2 * (1 - sy) - sub_size / 2))   # 字幕底边离画面底边多远
+    lines.append(f"Style: Sub,{font},{sub_size:.0f},{_ass_color(ss.get('color'))},&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,"
+                 f"{max(1, round(H / 360))},0,2,20,20,{margin},1")
+    for name, p in FX.TEXT_PRESETS.items():
+        box = bool(p.get("bg"))
+        lines.append(f"Style: {name},{font},{float(p['size']) * k:.0f},&H00FFFFFF,&H00FFFFFF,"
+                     f"{_ass_color(p.get('bg') or '#000000', 0x60 if box else 0)},&H00000000,{-1 if p['bold'] else 0},0,0,0,100,100,0,0,"
+                     f"{3 if box else 1},{round(H / 120) if box else (max(1, round(H / 270)) if p['border'] else 0)},0,5,0,0,0,1")
+    lines += ["", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
+    spans, _ = FX.title_spans(cut, fxl)
+    for a, b, f in spans:
+        st = f.get("style", "标题")
+        p = FX.TEXT_PRESETS.get(st, FX.TEXT_PRESETS["标题"])
+        x = float(p["x"] if f.get("x") is None else f["x"])
+        y = float(p["y"] if f.get("y") is None else f["y"])
+        px, py = round(W / 2 * (1 + x)), round(H / 2 * (1 - y))
+        tags = f"\\pos({px},{py})\\fad(250,250)"
+        if f.get("size"):
+            tags += f"\\fs{float(f['size']) * k:.0f}"
+        if f.get("color"):
+            tags += f"\\c{_ass_color(f['color'])[3:]}"
+        txt = str(f["text"]).replace("\\", "/").replace("{", "（").replace("}", "）").replace("\n", "\\N")
+        lines.append(f"Dialogue: 1,{_ass_time(a)},{_ass_time(b)},{st if st in FX.TEXT_PRESETS else '标题'},,0,0,0,,{{{tags}}}{txt}")
+    for a, b, t in caps or []:
+        lines.append(f"Dialogue: 0,{_ass_time(a)},{_ass_time(b)},Sub,,0,0,0,,{t.replace(chr(10), chr(92) + 'N')}")
+    dst.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return dst, len(spans)
+
+
 def render(proj: Project, cut: Cut, out: Path, *, full: bool = False, srt: Path | None = None,
-           workers: int = 4) -> Path:
+           workers: int = 4, ass: Path | None = None) -> Path:
     from .export import master_audio_for_draft
 
     cfg = proj.config()
@@ -105,7 +165,10 @@ def render(proj: Project, cut: Cut, out: Path, *, full: bool = False, srt: Path 
         # 3) 合成；要烧字幕的话字幕放最后
         out.parent.mkdir(parents=True, exist_ok=True)
         args = ["-i", str(v), "-i", str(a), "-map", "0:v", "-map", "1:a"]
-        if srt:
+        if ass:
+            s = str(ass).replace("\\", "/").replace(":", "\\:")
+            args += ["-vf", f"ass='{s}'", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22"]
+        elif srt:
             s = str(srt).replace("\\", "/").replace(":", "\\:")
             args += ["-vf", f"subtitles='{s}':force_style='FontSize=18,Outline=2,MarginV=40'",
                      "-c:v", "libx264", "-preset", "veryfast", "-crf", "22"]

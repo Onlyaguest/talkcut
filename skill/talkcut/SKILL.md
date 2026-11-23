@@ -69,7 +69,7 @@ talkcut 命令：`{{TALKCUT}}`（终端里也可以直接打 `talkcut`）。安�
 | 给这段起个名 / 从这里分段 | `talkcut rename 段2 创业那几年` / `talkcut split S0300 --name 转折` |
 | 撤回 / 撤回三步 / 回到第 5 版 / 刚撤回的又想要了 | `talkcut undo` / `talkcut undo 3` / `talkcut checkout 5` / `talkcut redo` |
 | 都改了啥 | `talkcut history` |
-| 我想看看 / 发我一版 | `talkcut render`（720p 预览，带 `--subs` 烧字幕）；正式交片让她在剪映里导出 |
+| 我想看看 / 发我一版 | `talkcut render`（720p 预览，人名条/标题/金句/章节也画上，位置照剪映预设、字体动画以剪映为准；带 `--subs` 烧字幕）；正式交片让她在剪映里导出 |
 | 我用 PR / 达芬奇 / 拍摄执行要接着剪 | `talkcut xml`：出「达芬奇PR交付包」（时间线.xml + 时间线.otio + 字幕.srt + 说明.md，说明里写清哪些带过去了、哪些要在软件里补） |
 
 ## 剪映包装 → 命令（都写进剪映草稿，跟版本走、能撤回）
