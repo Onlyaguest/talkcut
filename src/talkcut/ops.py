@@ -376,6 +376,22 @@ def op_fx(tl: dict, idx: Index, cut, *, kind: str, refs=None, at: str | None = N
         item["ids"] = _ids_of(refs, tl, idx, cut)
         if kind == "zoom" and item["ids"] == "all":
             raise ValueError("推镜头要指定范围（一句或几句），全片推不合适")
+    elif kind == "beep":
+        if not refs:
+            raise ValueError("哔声要说盖哪几个字：talkcut beep S1533:0-1（字序号用 talkcut show S1533 --tokens 看）")
+        msgs = []
+        for ref in (refs if isinstance(refs, list) else [refs]):
+            r = resolve(ref, tl, idx, cut)
+            if r["kind"] != "words":
+                raise ValueError(f"哔声只盖几个字，要写成 S1533:0-1 这种：{ref}")
+            toks = idx.by_id[r["sid"]]["tokens"]
+            a, b = r["idx"][0], r["idx"][-1]
+            it = {"kind": "beep", "sid": r["sid"], "idx": [a, b], "src": [float(toks[a][1]), float(toks[b][2])],
+                  "text": "".join(str(toks[i][0]) for i in range(a, b + 1))}
+            lst[:] = [f for f in lst if not (f["kind"] == "beep" and f["sid"] == it["sid"] and f["idx"] == it["idx"])]
+            lst.append(it)
+            msgs.append(FX.describe(it))
+        return "加" + "；".join(msgs) + "（对白这几个字静音，同一位置垫 1kHz 哔声；字幕要打星号用 fix-text）"
     elif kind in ("fade", "subtitle_style"):
         lst[:] = [f for f in lst if f["kind"] != kind]          # 全片只有一个，新的替换旧的
     else:
@@ -398,7 +414,8 @@ def op_fx_remove(tl: dict, idx: Index, cut, *, which) -> str:
     if not lst:
         raise ValueError("现在没有任何包装效果")
     names = {"转场": "transition", "滤镜": "filter", "特效": "effect", "调节": "grade", "调色": "grade", "推镜头": "zoom",
-             "标题": "title", "花字": "title", "配乐": "bgm", "音乐": "bgm", "淡入淡出": "fade", "字幕样式": "subtitle_style"}
+             "标题": "title", "花字": "title", "配乐": "bgm", "音乐": "bgm", "淡入淡出": "fade", "字幕样式": "subtitle_style",
+             "哔声": "beep", "哔": "beep"}
     gone = []
     for w in (which if isinstance(which, list) else [which]):
         w = str(w)

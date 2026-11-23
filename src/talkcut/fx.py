@@ -12,6 +12,7 @@ fx 的每一项都挂在句子编号上，不挂在时间上：删句、挪段�
     {"kind": "title", "sid": "S0100", "offset": 0, "dur": 3, "text": "…", "style": "标题", "font": .., "intro": .., "outro": .., "huazi": ..}
     {"kind": "bgm", "file": "/abs/a.mp3", "ids": "all", "volume": 0.25, "fade": 2}
     {"kind": "fade", "in": 1.0, "out": 1.5}                                   片头淡入、片尾淡出
+    {"kind": "beep", "sid": "S1533", "idx": [0, 1], "src": [12.3, 12.7], "text": "我操"}   这几个字静音、垫一声「哔」
     {"kind": "subtitle_style", "font": .., "size": .., "color": "#FFFFFF", "border": true, "y": -0.8, "huazi": ..}
 """
 from __future__ import annotations
@@ -189,6 +190,8 @@ def describe(fx: dict) -> str:
         return f"配乐 {fx['file'].replace(chr(92), '/').rsplit('/', 1)[-1]}，音量 {fx.get('volume', 0.25)}，{scope}"
     if k == "fade":
         return f"片头淡入 {fx.get('in', 0)} 秒、片尾淡出 {fx.get('out', 0)} 秒"
+    if k == "beep":
+        return f"哔声盖住 {fx['sid']} 里的「{fx.get('text', '')}」"
     if k == "subtitle_style":
         return "字幕样式：" + "，".join(f"{a}={fx[a]}" for a in ("font", "size", "color", "border", "y", "huazi") if fx.get(a) is not None)
     return str(fx)
@@ -227,3 +230,41 @@ def text_segment(text: str, t, *, style: str = "标题", font=None, size=None, c
     if huazi:
         seg.add_effect(str(huazi))
     return seg
+
+
+BEEP_PAD = 0.04   # 哔声两头各多盖 40 毫秒，防止字头字尾漏出来
+
+
+def beep_spans(cut, fxl: list[dict]) -> list[tuple[float, float]]:
+    """哔声在成片里的时间段：按 fx 里记的原素材时间，映射到还留在时间线上的片段（删掉的字自然没有）。"""
+    out: list[tuple[float, float]] = []
+    for f in fxl:
+        if f["kind"] != "beep":
+            continue
+        a, b = float(f["src"][0]) - BEEP_PAD, float(f["src"][1]) + BEEP_PAD
+        for pc in cut.pieces:
+            lo, hi = max(a, pc.src_s), min(b, pc.src_s + (pc.out_e - pc.out_s))
+            if hi > lo:
+                out.append((pc.out_s + (lo - pc.src_s), pc.out_s + (hi - pc.src_s)))
+    out.sort()
+    merged: list[list[float]] = []
+    for a, b in out:
+        if merged and a <= merged[-1][1] + 1e-3:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    return [(a, b) for a, b in merged]
+
+
+def beep_wav(proj) -> "Path":
+    """1kHz 正弦波 3 秒（48k 双声道），给剪映 / 达芬奇当哔声素材，只生成一次。"""
+    from pathlib import Path
+
+    from . import media
+
+    dst = Path(proj.proxy_dir) / "哔声_1kHz.wav"
+    if not dst.exists():
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        media.run(["-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000:duration=3", "-af", "volume=0.35",
+                   "-ac", "2", "-c:a", "pcm_s16le", str(dst)])
+    return dst

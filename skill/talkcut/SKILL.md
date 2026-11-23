@@ -92,6 +92,7 @@ talkcut 命令：`{{TALKCUT}}`（终端里也可以直接打 `talkcut`）。安�
 | 字幕换字体、加描边、往上挪 | `talkcut subtitle-style --font 思源中宋 --border --y -0.75 [--size 7]` |
 | 配一段轻音乐、人声时压低 | `talkcut bgm 音乐.mp3 [范围] --volume 0.15 --fade 2`（音乐文件要她给；没有就问她要，或让她在剪映「音频 → 音乐」里挑） |
 | 开头淡入、结尾淡出 | `talkcut fade --in 1 --out 1.5` |
+| 粗口加哔声 / 这两个字哔掉 | 先 `talkcut show S1533 --tokens` 找字序号，再 `talkcut beep S1533:0-1`（对白这几个字静音、垫 1kHz 哔声，剪映草稿、预览、达芬奇包都有）；字幕打星号另用 `fix-text 我操=我*` |
 | 都加了什么 / 去掉第 3 个 / 转场都不要了 | `talkcut fx` / `talkcut fx-remove 3` / `talkcut fx-remove 转场` |
 
 做不了、要她在剪映里点的（照实说原因，别说「做不了」就完）：

@@ -441,7 +441,7 @@ def cmd_render(a):
         ass, n_titles = overlay_ass(cut, tl.get("fx") or [], W, H, proj.out_dir / "预览叠字.ass", caps)
         if not n_titles and not a.subs:
             ass = None
-    render(proj, cut, out, full=a.full, srt=srt if a.subs else None, ass=ass)
+    render(proj, cut, out, full=a.full, srt=srt if a.subs else None, ass=ass, tl=tl)
     if n_titles:
         print(f"· 预览里画了 {n_titles} 个标题/人名条/金句/章节（位置照剪映预设折算，字体和动画以剪映里为准）")
     from . import media
@@ -600,6 +600,10 @@ def cmd_namecards(a):
 
 def cmd_bgm(a):
     _fx_edit(a, "bgm", refs=a.refs or None, file=a.file, volume=a.volume, fade=a.fade)
+
+
+def cmd_beep(a):
+    _fx_edit(a, "beep", refs=a.refs)
 
 
 def cmd_fade(a):
@@ -847,6 +851,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("refs", nargs="*")
     s.add_argument("--volume", type=float, default=0.2, help="0–1，人声底下 0.15–0.25 合适")
     s.add_argument("--fade", type=float, default=2.0)
+    s = add("beep", cmd_beep, "哔声：talkcut beep S1533:0-1 [S2001:3-4 …]（这几个字对白静音、垫一声哔；字幕打星号另用 fix-text）", True)
+    s.add_argument("refs", nargs="+")
     s = add("fade", cmd_fade, "片头淡入、片尾淡出：talkcut fade --in 1 --out 1.5", True)
     s.add_argument("--in", dest="fade_in", type=float, default=1.0)
     s.add_argument("--out", dest="fade_out", type=float, default=1.5)

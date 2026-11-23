@@ -68,6 +68,7 @@ $TC zoom S0003 -m "这句慢慢推近"
 $TC effect 暗角 S0004 -m "这句加暗角"
 $TC bgm 样例访谈.mp4 --volume 0.1 -m "配乐（用样例自己的声音代替）"
 $TC fade --in 1 --out 1.5 -m "开头淡入结尾淡出"
+$TC beep S0003:0-1 -m "这两个字加哔声"
 $TC subtitle-style --font 思源中宋 --border -m "字幕换字体"
 $TC fx
 $TC fx-remove 特效 -m "暗角不要了"
@@ -79,6 +80,7 @@ echo "草稿：$D"
 test -s "$D/draft_content.json" && test -s "$D/draft_info.json"
 grep -q '"type": "filter"\|"type":"filter"' "$D/draft_content.json" && echo "  ✔ 草稿里有滤镜轨"
 grep -q '叠化' "$D/draft_content.json" && echo "  ✔ 草稿里有转场"
+grep -q '哔声' "$D/draft_content.json" && echo "  ✔ 草稿里有哔声轨"
 
 step "mp4 预览 + XML + 字幕"
 $TC render --subs
@@ -87,6 +89,6 @@ $TC srt
 ls -la 剪辑工程/输出/
 test -s 剪辑工程/输出/字幕.srt
 ls 剪辑工程/输出/预览_第*版.mp4 >/dev/null
-ls 剪辑工程/输出/时间线_第*版.xml >/dev/null
+ls 剪辑工程/输出/达芬奇PR交付包_第*版/时间线.xml >/dev/null
 
 printf "\n✅ 从头跑通\n"

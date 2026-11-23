@@ -147,6 +147,8 @@ def write_draft(proj: Project, cut: Cut, idx: Index, tl: dict, version: int) -> 
     specs = [TrackSpec(TrackType.audio, "对话")]
     if has("bgm"):
         specs.append(TrackSpec(TrackType.audio, "配乐"))
+    if has("beep"):
+        specs.append(TrackSpec(TrackType.audio, "哔声"))
     specs.append(TrackSpec(TrackType.video, "画面"))
     if has("filter"):
         specs.append(TrackSpec(TrackType.filter, "滤镜"))
@@ -237,10 +239,22 @@ def write_draft(proj: Project, cut: Cut, idx: Index, tl: dict, version: int) -> 
 
     # 对话：每个音频片段一段，两头 30 毫秒淡入淡出防爆音（片头片尾按「淡入淡出」设置）
     amat = draft.AudioMaterial(str(master_audio_for_draft(proj)))
+    beeps = FX.beep_spans(cut, fxl)
     for i, pc in enumerate(cut.pieces):
         t = tr(pc.out_s, pc.out_e)
         src0 = max(0, min(int(round(pc.src_s * US)), amat.duration - t.duration))
         seg = draft.AudioSegment(amat, t, source_timerange=Timerange(src0, t.duration))
+        for a, b in beeps:                   # 哔声处：这几个字的对白音量拉到 0（剪映「音量」关键帧里看得到）
+            lo, hi = max(a, pc.out_s), min(b, pc.out_e)
+            if hi <= lo:
+                continue
+            o0, o1 = int((lo - pc.out_s) * US), int((hi - pc.out_s) * US)
+            if o0 > 10_000:
+                seg.add_keyframe(o0 - 10_000, 1.0)
+            seg.add_keyframe(o0, 0.0)
+            seg.add_keyframe(o1, 0.0)
+            if o1 + 10_000 < t.duration:
+                seg.add_keyframe(o1 + 10_000, 1.0)
         fi = fo = min(30_000, t.duration // 4)
         if fade and i == 0 and fade.get("in"):
             fi = min(int(float(fade["in"]) * US), t.duration // 2)
@@ -272,6 +286,12 @@ def write_draft(proj: Project, cut: Cut, idx: Index, tl: dict, version: int) -> 
                 seg.add_fade(min(fd, seg.duration // 3) if k == 0 else 20_000,
                              min(fd, seg.duration // 3) if k == len(pieces_b) - 1 else 20_000)
                 script.add_segment(seg, "配乐")
+
+    if beeps:
+        bmat2 = draft.AudioMaterial(str(FX.beep_wav(proj)))
+        for a, b in beeps:
+            bt = tr(a, min(b, a + bmat2.duration / US))
+            script.add_segment(draft.AudioSegment(bmat2, bt, source_timerange=Timerange(0, bt.duration)), "哔声")
 
     for f in fxl:
         if f["kind"] == "filter":
@@ -397,12 +417,42 @@ def write_xml(proj: Project, cut: Cut, out: Path, tl: dict | None = None, idx: I
         vtrack.append(clip)
     master = cfg["master_audio"]
     mdur = media.info(master)["duration"]
+    beeps = FX.beep_spans(cut, fxl)
     for pc in cut.pieces:
         n = round((pc.out_e - pc.out_s) * fps)
-        atrack.append(otio.schema.Clip(name="对话", media_reference=ref(master, mdur),
-                                       source_range=otio.opentime.TimeRange(rt(pc.src_s), otio.opentime.RationalTime(n, fps))))
+        holes = [(max(a, pc.out_s), min(b, pc.out_e)) for a, b in beeps if min(b, pc.out_e) > max(a, pc.out_s)]
+        if not holes:
+            atrack.append(otio.schema.Clip(name="对话", media_reference=ref(master, mdur),
+                                           source_range=otio.opentime.TimeRange(rt(pc.src_s), otio.opentime.RationalTime(n, fps))))
+            continue
+        # 哔声处把对白切开、中间留空（帧对齐，总长和原片段一致）
+        f0, fend = round(pc.out_s * fps), round(pc.out_s * fps) + n
+        cur = f0
+        for a, b in holes:
+            ha, hb = max(cur, round(a * fps)), min(fend, max(round(b * fps), round(a * fps) + 1))
+            if ha > cur:
+                atrack.append(otio.schema.Clip(name="对话", media_reference=ref(master, mdur), source_range=otio.opentime.TimeRange(
+                    otio.opentime.RationalTime(round(pc.src_s * fps) + (cur - f0), fps), otio.opentime.RationalTime(ha - cur, fps))))
+            if hb > ha:
+                atrack.append(otio.schema.Gap(source_range=otio.opentime.TimeRange(rt(0), otio.opentime.RationalTime(hb - ha, fps))))
+            cur = max(cur, hb)
+        if fend > cur:
+            atrack.append(otio.schema.Clip(name="对话", media_reference=ref(master, mdur), source_range=otio.opentime.TimeRange(
+                otio.opentime.RationalTime(round(pc.src_s * fps) + (cur - f0), fps), otio.opentime.RationalTime(fend - cur, fps))))
     otl.tracks.append(vtrack)
     otl.tracks.append(atrack)
+    if beeps:
+        bw = FX.beep_wav(proj)
+        btr = otio.schema.Track(name="哔声", kind=otio.schema.TrackKind.Audio)
+        cur = 0
+        for a, b in beeps:
+            ha, hb = max(cur, round(a * fps)), max(round(b * fps), round(a * fps) + 1)
+            if ha > cur:
+                btr.append(otio.schema.Gap(source_range=otio.opentime.TimeRange(rt(0), otio.opentime.RationalTime(ha - cur, fps))))
+            btr.append(otio.schema.Clip(name="哔", media_reference=ref(str(bw), 3.0),
+                                        source_range=otio.opentime.TimeRange(rt(0), otio.opentime.RationalTime(min(hb - ha, int(3 * fps)), fps))))
+            cur = ha + min(hb - ha, int(3 * fps))
+        otl.tracks.append(btr)
 
     # 配乐：单独一条音轨，循环铺满范围
     for f in fxl:
@@ -472,6 +522,8 @@ def write_nle_package(proj: Project, cut: Cut, idx: Index, tl: dict, version: in
         f"- 按机位切好的画面（{len(cut.atoms)} 段）、对白（{len(cut.pieces)} 段，每个剪点就是剪映里的那个剪点）",
         f"- 章节之间的转场（xml 里统一写成叠化 / Cross Dissolve）：{sum(1 for f in fxl if f['kind'] == 'transition')} 处",
         f"- 配乐：单独一条音轨" if any(f["kind"] == "bgm" for f in fxl) else "- 配乐：没加",
+        (f"- 哔声：{len(FX.beep_spans(cut, fxl))} 处，对白在那几个字处已切空，哔声单独一条音轨（素材 剪辑工程/代理/哔声_1kHz.wav，和素材一起拷）"
+         if any(f["kind"] == "beep" for f in fxl) else "- 哔声：没加"),
         "- 段落、标题、人名条、金句：做成时间线标记（蓝色 = 段落，黄色 = 字），标记名就是要上屏的文字",
         "- 字幕：字幕.srt（已经按剪辑后的时间排好，错字已改）", "",
         "## 带不过去、要在软件里补的", "",

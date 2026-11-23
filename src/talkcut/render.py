@@ -111,7 +111,7 @@ def overlay_ass(cut: Cut, fxl: list[dict], W: int, H: int, dst: Path,
 
 
 def render(proj: Project, cut: Cut, out: Path, *, full: bool = False, srt: Path | None = None,
-           workers: int = 4, ass: Path | None = None) -> Path:
+           workers: int = 4, ass: Path | None = None, tl: dict | None = None) -> Path:
     from .export import master_audio_for_draft
 
     cfg = proj.config()
@@ -161,6 +161,17 @@ def render(proj: Project, cut: Cut, out: Path, *, full: bool = False, srt: Path 
 
         v = concat(vparts, tmp / "video.mp4", ["-c", "copy"])
         a = concat(aparts, tmp / "audio.wav", ["-c", "copy"])
+        from . import fx as FX
+        beeps = FX.beep_spans(cut, (tl or {}).get("fx") or [])
+        if beeps:                            # 哔声：这几处对白静音，同一位置垫 1kHz
+            on = "+".join(f"between(t,{x:.3f},{y:.3f})" for x, y in beeps)
+            media.run(["-i", str(a), "-filter_complex",
+                       f"[0:a]volume=0:enable='{on}'[m];"
+                       f"sine=frequency=1000:sample_rate=48000:duration={cut.duration + 1:.3f},volume=0.35,"
+                       f"volume=0:enable='not({on})',aformat=channel_layouts=stereo[s];"
+                       f"[m][s]amix=inputs=2:duration=first:normalize=0[o]",
+                       "-map", "[o]", "-c:a", "pcm_s16le", str(tmp / "audio_beep.wav")])
+            a = tmp / "audio_beep.wav"
 
         # 3) 合成；要烧字幕的话字幕放最后
         out.parent.mkdir(parents=True, exist_ok=True)
