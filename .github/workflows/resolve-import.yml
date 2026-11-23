@@ -4,8 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       clicks:
-        description: 启动后依次点的位置（x,y 用空格隔开；空=只截图）
+        description: 跑脚本前依次做的 cliclick 动作（如 dc:500,300 空格隔开；空=不点）
         default: ''
+      continue_xy:
+        description: 欢迎页 Continue 按钮位置
+        default: '593,621'
       version_id:
         description: 达芬奇下载编号（空=最新免费版）
         default: ''
@@ -57,31 +60,53 @@ jobs:
           d="$HOME/Library/Application Support/Blackmagic Design/DaVinci Resolve/Fusion/Scripts/Utility"
           mkdir -p "$d"; cp tests/ci/resolve_import.py "$d/talkcut_import.py"
           brew install cliclick >/dev/null 2>&1 || true
-      - name: 启动达芬奇
+      - name: 启动达芬奇、关欢迎页
         run: |
           app=$(ls -d "/Applications/DaVinci Resolve/"*.app | grep -i "DaVinci Resolve.app" | head -1)
           echo "APP=$app"; open "$app"
-          for i in 1 2 3 4 5 6; do sleep 30; screencapture -x "shots/1-启动-$((i*30))秒.png" || true; done
+          sleep 120; screencapture -x shots/1-启动.png || true
+          # 「What's new」欢迎页：点 Continue；后面几页再点，最后还在就关掉欢迎程序
+          for i in 1 2 3 4; do
+            pgrep -f "DaVinci Resolve Welcome" >/dev/null || break
+            cliclick c:${{ inputs.continue_xy }} || true; sleep 15; screencapture -x "shots/1-欢迎页-点$i.png" || true
+          done
+          pgrep -f "DaVinci Resolve Welcome" >/dev/null && { echo "欢迎页还在，关掉"; pkill -f "DaVinci Resolve Welcome" || true; }
+          sleep 30; screencapture -x shots/2-项目管理器.png || true
+          osascript -e 'tell application "DaVinci Resolve" to activate' || true; sleep 5
           osascript -e 'tell application "System Events" to get name of every process whose visible is true' || true
           osascript -e 'tell application "System Events" to tell process "Resolve" to get name of every window' || true
-          pgrep -fl Resolve || true
-      - name: 关欢迎页、点进项目
-        run: |
-          n=0
-          for xy in ${{ inputs.clicks }}; do n=$((n+1)); cliclick "c:$xy" || true; sleep 20; screencapture -x "shots/2-点击$n.png" || true; done
-          osascript -e 'tell application "System Events" to tell process "Resolve" to get name of every window' || true
           osascript -e 'tell application "System Events" to tell process "Resolve" to get name of every menu bar item of menu bar 1' || true
-      - name: 跑导入脚本
+      - name: 外部脚本试一下（免费版多半不让）
         run: |
+          lib="/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/Libraries/Fusion/fusionscript.so"
+          ls -la "$lib" || true
+          RESOLVE_SCRIPT_LIB="$lib" PYTHONPATH="/Library/Application Support/Blackmagic Design/DaVinci Resolve/Developer/Scripting/Modules" \
+            timeout 120 python3 -c "
+          import DaVinciResolveScript as d
+          r=d.scriptapp('Resolve'); print('外部脚本连上：', bool(r))
+          if r:
+              exec(open('tests/ci/resolve_import.py').read(), {'resolve': r})
+          " || true
+          [ -f /tmp/resolve_result.json ] && echo "外部脚本已出结果"
+      - name: 菜单里跑导入脚本
+        run: |
+          if [ -f /tmp/resolve_result.json ]; then echo "已有结果，跳过"; exit 0; fi
+          n=0
+          for xy in ${{ inputs.clicks }}; do n=$((n+1)); cliclick "$xy" || true; sleep 15; screencapture -x "shots/3-点击$n.png" || true; done
+          osascript -e 'tell application "DaVinci Resolve" to activate' || true; sleep 3
           osascript -e 'tell application "System Events" to tell process "Resolve" to get name of every menu item of menu 1 of menu bar item "Workspace" of menu bar 1' || true
+          osascript -e 'tell application "System Events" to tell process "Resolve" to get name of every menu item of menu 1 of menu item "Scripts" of menu 1 of menu bar item "Workspace" of menu bar 1' || true
           osascript -e 'tell application "System Events" to tell process "Resolve" to click menu item "talkcut_import" of menu 1 of menu item "Scripts" of menu 1 of menu bar item "Workspace" of menu bar 1' || \
           osascript -e 'tell application "System Events" to tell process "Resolve" to click menu item "talkcut_import" of menu 1 of menu item "Utility" of menu 1 of menu item "Scripts" of menu 1 of menu bar item "Workspace" of menu bar 1' || true
           for i in $(seq 1 24); do [ -f /tmp/resolve_result.json ] && grep -q '"done"' /tmp/resolve_result.json && break; sleep 5; done
-          sleep 10; screencapture -x shots/3-导入后.png || true
+      - name: 截图、收结果
+        if: always()
+        run: |
+          sleep 10; screencapture -x shots/4-导入后.png || true
           cat /tmp/resolve_result.json || echo "没有结果文件"
           cp /tmp/resolve_result.json shots/ 2>/dev/null || true
-          cliclick kp:esc || true; sleep 5; screencapture -x shots/4-最后.png || true
-          find "$HOME/Library/Application Support/Blackmagic Design/DaVinci Resolve/logs" -name "*.txt" -newer pack.log 2>/dev/null | head -3 | xargs -I{} cp {} shots/ 2>/dev/null || true
+          cliclick kp:esc || true; sleep 5; screencapture -x shots/5-最后.png || true
+          cp -R "$HOME/Library/Application Support/Blackmagic Design/DaVinci Resolve/logs" shots/logs 2>/dev/null || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
