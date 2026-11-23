@@ -53,9 +53,29 @@ def models_ready() -> bool:
     return True
 
 
+def _patch_umap_input():
+    """FunASR 分说话人：片段 ≥2048 且没给人数时走 UMAP，它把 torch 张量直接交给 umap，
+    numpy 2.x 认不出 torch.float32 就崩（11-23 转 38 分钟直播尾段实测）。先转成 numpy 再交。"""
+    import numpy as np
+    from funasr.models.campplus import cluster_backend as cb
+
+    if getattr(cb.UmapHdbscan.__call__, "_talkcut_np", False):
+        return
+    orig = cb.UmapHdbscan.__call__
+
+    def call(self, X):
+        if hasattr(X, "detach"):
+            X = X.detach().cpu().numpy()
+        return orig(self, np.asarray(X, dtype=np.float32))
+
+    call._talkcut_np = True
+    cb.UmapHdbscan.__call__ = call
+
+
 def load_model():
     from funasr import AutoModel  # 延迟导入，torch 很重
 
+    _patch_umap_input()
     return AutoModel(**MODELS, disable_update=True, log_level="ERROR")
 
 
