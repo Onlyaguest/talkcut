@@ -149,17 +149,22 @@ def build(tl: dict, idx: Index, cfg: dict) -> Cut:
     gt = idx.gtok
     half = st["max_pause"] / 2
 
-    def head(sp: Span) -> float:
-        t = sp.s - st["pad_in"]
+    # 段间留口气：段尾那句往后多留、下一段第一句往前多留，都只用原素材里真实的停顿（碰到别的字就停）
+    gap = float(st.get("section_gap") or 0)
+    sec_last = {i for i in range(len(spans) - 1) if spans[i].sec != spans[i + 1].sec} if gap > 0 else set()
+    sec_first = {i + 1 for i in sec_last}
+
+    def head(sp: Span, want: float = 0.0) -> float:
+        t = sp.s - max(st["pad_in"], want)
         if sp.g0 > 0:
             prev_end = gt[sp.g0 - 1][1]
             if prev_end <= sp.s:
                 t = max(t, prev_end + 0.01)      # 别把前面没留的那个字带进来
         return max(0.0, min(t, sp.s))
 
-    def tail(sp: Span) -> float:
+    def tail(sp: Span, want: float = 0.0) -> float:
         nxt = gt[sp.g1 + 1][0] if sp.g1 + 1 < len(gt) else sp.e + 10
-        return min(sp.e + st["pad_out"], max(nxt - 0.01, sp.e))
+        return min(sp.e + max(st["pad_out"], want), max(nxt - 0.01, sp.e))
 
     # 加了转场的句子前面必须是剪点（转场挂在前一个画面片段上）
     # 推镜头、局部调节的范围两头也必须是剪点（关键帧挂在画面片段上）
@@ -171,24 +176,30 @@ def build(tl: dict, idx: Index, cfg: dict) -> Cut:
             breaks_after.add(f["ids"][-1])
     seen_break: set[str] = set()
     prev_sid = None
-    for sp in spans:
-        force_cut = (sp.sid in breaks and sp.sid not in seen_break) or (prev_sid in breaks_after and sp.sid != prev_sid)
+    for i, sp in enumerate(spans):
+        force_cut = (sp.sid in breaks and sp.sid not in seen_break) or (prev_sid in breaks_after and sp.sid != prev_sid) \
+            or i in sec_first
         prev_sid = sp.sid
         if sp.sid in breaks:
             seen_break.add(sp.sid)
+        t_want = gap * 0.6 if i in sec_last else 0.0
         if pieces and not force_cut:
             pc = pieces[-1]
             last = pc.spans[-1]
             if sp.g0 == last.g1 + 1:          # 原素材里紧挨着
-                gap = sp.s - last.e
-                if gap <= st["max_pause"]:
+                g = sp.s - last.e
+                if g <= st["max_pause"]:
                     pc.spans.append(sp)
-                    pc.src_e = tail(sp)
+                    pc.src_e = tail(sp, t_want)
                     continue
                 pc.src_e = last.e + half
-                pieces.append(Piece(max(sp.s - half, 0.0), tail(sp), [sp]))
+                pieces.append(Piece(max(sp.s - half, 0.0), tail(sp, t_want), [sp]))
                 continue
-        pieces.append(Piece(head(sp), tail(sp), [sp]))
+        if i in sec_first:                    # 段尾没留够的，这里往前补
+            got = pieces[-1].src_e - spans[i - 1].e if pieces else 0.0
+            pieces.append(Piece(head(sp, max(st["pad_in"], gap - got)), tail(sp, t_want), [sp]))
+            continue
+        pieces.append(Piece(head(sp), tail(sp, t_want), [sp]))
 
     # 3) 对齐到帧，算成片时间
     frame = 0

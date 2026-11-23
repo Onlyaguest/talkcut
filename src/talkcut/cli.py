@@ -250,6 +250,16 @@ def cmd_status(a):
     changed = {k: v for k, v in stt.items() if DEFAULT_SETTINGS.get(k) != v}
     if changed:
         print("参数：" + "，".join(f"{k}={v}" for k, v in changed.items()))
+    if float(stt.get("section_gap") or 0) > 0:
+        sp = [x for pc in cut.pieces for x in pc.spans]
+        gs = [(y.sec, y.out_s - x.out_e) for x, y in zip(sp, sp[1:]) if x.sec != y.sec]
+        want = float(stt["section_gap"])
+        print("段间口气（上一段最后一个字到下一段第一个字）：" +
+              "，".join(f"段{k + 1}前 {g:.1f} 秒" for k, g in gs))
+        short = [k + 1 for k, g in gs if g < want * 0.7]
+        if short:
+            print(f"  ⚠ {'、'.join(f'段{k}' for k in short)} 前原素材里没有那么长的停顿（说话人接得紧），剪辑台只用真实停顿、不垫静音；"
+                  "要更长就在剪映副本里把后一段往后拖")
 
 
 def cmd_script(a):

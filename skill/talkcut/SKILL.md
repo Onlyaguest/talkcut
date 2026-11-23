@@ -65,6 +65,7 @@ talkcut 命令：`{{TALKCUT}}`（终端里也可以直接打 `talkcut`）。安�
 | 别老切来切去 | `talkcut set min_shot=4` |
 | 加点全景 | `talkcut set wide_camera=C wide_max_shot=12`（C 是全景机位名） |
 | 气口再紧一点 / 松一点 | `talkcut set max_pause=0.5` / `0.9`；剪点留白 `pad_out=0.08` |
+| 章节之间 / 金句后面留口气 | `talkcut set section_gap=1`（段与段之间留约 1 秒，只用原素材里真实的停顿）；`talkcut status` 会列出每处实际留了多少，不够的照实告诉她在剪映副本里拖 |
 | 去掉嗯嗯啊啊 | `talkcut fillers`（默认只删 嗯/呃/额/唔；「啊」「那个」「就是」有实义，要删先 `find` 给她看再逐个删） |
 | 给这段起个名 / 从这里分段 | `talkcut rename 段2 创业那几年` / `talkcut split S0300 --name 转折` |
 | 撤回 / 撤回三步 / 回到第 5 版 / 刚撤回的又想要了 | `talkcut undo` / `talkcut undo 3` / `talkcut checkout 5` / `talkcut redo` |
@@ -158,7 +159,7 @@ talkcut 命令：`{{TALKCUT}}`（终端里也可以直接打 `talkcut`）。安�
 `keep-all {name?}` · `rough {sections}` · `delete {refs}` · `restore {refs}` · `move {ref, before|after|to, name?}` · `split {at, name}` · `rename {section, name}` · `merge {section}` · `camera {refs, camera}` · `fillers {words?}` · `set {values}`。
 操作按顺序执行，后面的 `@时间` 按前面改过之后的时间线算；任何一步出错，整串都不生效。
 
-可调参数（`talkcut set` / `"set"`）：`max_pause` 停顿最长保留秒数 · `pad_in` / `pad_out` 剪点前后留白（0.03–0.2）· `min_shot` 机位最短停留秒数 · `switch_lead` 换人时提前切的秒数 · `wide_camera` / `wide_max_shot` 全景穿插 · `subtitles` 草稿带不带字幕 · `sub_max_chars` 每条字幕字数 · `target_minutes` 目标时长。
+可调参数（`talkcut set` / `"set"`）：`max_pause` 停顿最长保留秒数 · `section_gap` 段与段之间留的口气（秒，默认 0）· `pad_in` / `pad_out` 剪点前后留白（0.03–0.2）· `min_shot` 机位最短停留秒数 · `switch_lead` 换人时提前切的秒数 · `wide_camera` / `wide_max_shot` 全景穿插 · `subtitles` 草稿带不带字幕 · `sub_max_chars` 每条字幕字数 · `target_minutes` 目标时长。
 
 ## 参考片和热点：她贴一个抖音 / 小红书 / 视频号链接，你扒下来跟她聊能仿什么
 
