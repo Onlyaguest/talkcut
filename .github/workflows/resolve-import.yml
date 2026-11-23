@@ -1,0 +1,89 @@
+name: 达芬奇导入验证
+# 干净 Mac 虚拟机上装官方达芬奇（免费版）→ 剪辑台用样例访谈出一份「达芬奇PR交付包」→ 达芬奇里用内部脚本导入 xml / otio / srt → 截图 + 导入结果
+on:
+  workflow_dispatch:
+    inputs:
+      clicks:
+        description: 启动后依次点的位置（x,y 用空格隔开；空=只截图）
+        default: ''
+      version_id:
+        description: 达芬奇下载编号（空=最新免费版）
+        default: ''
+
+jobs:
+  resolve:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: 装剪辑台的 Python 环境
+        run: |
+          curl -LsSf https://astral.sh/uv/0.13.8/install.sh | sh
+          echo "$HOME/.local/bin" >> $GITHUB_PATH
+      - name: 出交付包
+        run: |
+          uv sync --frozen --no-dev
+          uv run python tests/resolve_pack.py "$RUNNER_TEMP/rx" | tee pack.log
+          pack=$(grep '^PACK=' pack.log | cut -d= -f2-)
+          mkdir -p shots; cp -R "$pack" shots/交付包
+          python3 -c "import json,sys;json.dump({'pack':sys.argv[1],'media':sys.argv[2],'fps':30},open('/tmp/talkcut_pack.json','w'),ensure_ascii=False)" "$pack" "$RUNNER_TEMP/rx"
+          cat /tmp/talkcut_pack.json
+      - name: 下载并安装达芬奇
+        run: |
+          set -e
+          id="${{ inputs.version_id }}"
+          if [ -z "$id" ]; then
+            id=$(curl -s https://www.blackmagicdesign.com/api/support/us/downloads.json | python3 -c "
+          import json,sys
+          for x in json.load(sys.stdin)['downloads']:
+              u=x.get('urls',{}).get('Mac OS X') or []
+              if x['name'].startswith('DaVinci Resolve') and 'Studio' not in x['name'] and 'Server' not in x['name'] and u and u[0].get('product')=='davinci-resolve':
+                  print(u[0]['downloadId']); break")
+          fi
+          echo "下载编号 $id"
+          url=$(curl -s -X POST "https://www.blackmagicdesign.com/api/register/us/download/$id" \
+            -H "User-Agent: Mozilla/5.0 (Macintosh)" -H "Content-Type: application/json;charset=UTF-8" \
+            -d '{"firstname":"talkcut","lastname":"ci","email":"ci@example.com","phone":"0000000000","country":"cn","street":"-","state":"Jiangsu","city":"Suzhou","product":"DaVinci Resolve"}')
+          echo "${url%%\?*}"
+          curl -L --retry 3 -o "$RUNNER_TEMP/r.zip" "$url"
+          cd "$RUNNER_TEMP"; unzip -q r.zip; ls
+          hdiutil attach -nobrowse -mountpoint /Volumes/rs "$(ls *.dmg | head -1)"
+          ls /Volumes/rs
+          sudo installer -pkg "$(ls -d /Volumes/rs/*.pkg | head -1)" -target / | tail -3
+          ls /Applications | grep -i davinci
+          ls "/Applications/DaVinci Resolve"
+      - name: 放导入脚本
+        run: |
+          d="$HOME/Library/Application Support/Blackmagic Design/DaVinci Resolve/Fusion/Scripts/Utility"
+          mkdir -p "$d"; cp tests/ci/resolve_import.py "$d/talkcut_import.py"
+          brew install cliclick >/dev/null 2>&1 || true
+      - name: 启动达芬奇
+        run: |
+          app=$(ls -d "/Applications/DaVinci Resolve/"*.app | grep -i "DaVinci Resolve.app" | head -1)
+          echo "APP=$app"; open "$app"
+          for i in 1 2 3 4 5 6; do sleep 30; screencapture -x "shots/1-启动-$((i*30))秒.png" || true; done
+          osascript -e 'tell application "System Events" to get name of every process whose visible is true' || true
+          osascript -e 'tell application "System Events" to tell process "Resolve" to get name of every window' || true
+          pgrep -fl Resolve || true
+      - name: 关欢迎页、点进项目
+        run: |
+          n=0
+          for xy in ${{ inputs.clicks }}; do n=$((n+1)); cliclick "c:$xy" || true; sleep 20; screencapture -x "shots/2-点击$n.png" || true; done
+          osascript -e 'tell application "System Events" to tell process "Resolve" to get name of every window' || true
+          osascript -e 'tell application "System Events" to tell process "Resolve" to get name of every menu bar item of menu bar 1' || true
+      - name: 跑导入脚本
+        run: |
+          osascript -e 'tell application "System Events" to tell process "Resolve" to get name of every menu item of menu 1 of menu bar item "Workspace" of menu bar 1' || true
+          osascript -e 'tell application "System Events" to tell process "Resolve" to click menu item "talkcut_import" of menu 1 of menu item "Scripts" of menu 1 of menu bar item "Workspace" of menu bar 1' || \
+          osascript -e 'tell application "System Events" to tell process "Resolve" to click menu item "talkcut_import" of menu 1 of menu item "Utility" of menu 1 of menu item "Scripts" of menu 1 of menu bar item "Workspace" of menu bar 1' || true
+          for i in $(seq 1 24); do [ -f /tmp/resolve_result.json ] && grep -q '"done"' /tmp/resolve_result.json && break; sleep 5; done
+          sleep 10; screencapture -x shots/3-导入后.png || true
+          cat /tmp/resolve_result.json || echo "没有结果文件"
+          cp /tmp/resolve_result.json shots/ 2>/dev/null || true
+          cliclick kp:esc || true; sleep 5; screencapture -x shots/4-最后.png || true
+          find "$HOME/Library/Application Support/Blackmagic Design/DaVinci Resolve/logs" -name "*.txt" -newer pack.log 2>/dev/null | head -3 | xargs -I{} cp {} shots/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: resolve-shots
+          path: shots/

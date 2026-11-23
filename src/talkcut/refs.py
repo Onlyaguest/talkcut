@@ -89,7 +89,8 @@ def _download(url: str, dst: Path, headers: dict, cookies: list[dict] | None = N
     import requests
 
     jar = {c["name"]: c["value"] for c in (cookies or [])}
-    with requests.get(url, headers=headers, cookies=jar, stream=True, timeout=60) as r:
+    # B站 CDN 不带 Range 会回 567/403（11-23 实测），带上「从头要」对其他站也无害
+    with requests.get(url, headers={"Range": "bytes=0-", **headers}, cookies=jar, stream=True, timeout=60) as r:
         r.raise_for_status()
         with open(dst, "wb") as f:
             for chunk in r.iter_content(1 << 20):
