@@ -34,6 +34,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "subtitles": True,     # 剪映草稿里要不要带字幕轨
     "sub_max_chars": 18,   # 字幕每条最多字数
     "target_minutes": None,
+    "host_min": 0.2,       # 每段主持人说话时长占比的下限，低于就在 status 里报警（不足 30 秒的段不查；0 = 不查）
 }
 
 

@@ -37,6 +37,7 @@ def _load(proj: Project):
     return cfg, idx
 
 
+
 def _parse_val(v: str):
     low = v.lower()
     if low in ("true", "yes", "on", "是", "开"):
@@ -193,6 +194,8 @@ def cmd_speaker(a):
         sp[a.spk]["name"] = a.name
     if getattr(a, "role", None):
         sp[a.spk]["role"] = a.role
+    if getattr(a, "host", None) is not None:
+        sp[a.spk]["host"] = a.host
     if a.camera:
         if a.camera not in cfg["cameras"]:
             raise SystemExit(f"没有机位 {a.camera}。现有：{', '.join(cfg['cameras'])}")
@@ -200,7 +203,8 @@ def cmd_speaker(a):
     proj.save_config(cfg)
     from .transcribe import write_script_md
     write_script_md(proj, proj.sentences())
-    print(f"✔ {a.spk} = {sp[a.spk]['name']}，说话时用 {sp[a.spk].get('camera') or '默认'} 机位")
+    print(f"✔ {a.spk} = {sp[a.spk]['name']}，说话时用 {sp[a.spk].get('camera') or '默认'} 机位" +
+          {True: "，算主持人", False: "，不算主持人"}.get(sp[a.spk].get("host"), ""))
     if proj.state()["head"]:
         _after_edit(proj, proj.state()["head"], "更新说话人设置", None)
 
@@ -260,6 +264,35 @@ def cmd_status(a):
         if short:
             print(f"  ⚠ {'、'.join(f'段{k}' for k in short)} 前原素材里没有那么长的停顿（说话人接得紧），剪辑台只用真实停顿、不垫静音；"
                   "要更长就在剪映副本里把后一段往后拖")
+    _print_checks(tl, idx, cfg, cut)
+
+
+def _print_checks(tl, idx, cfg, cut):
+    """status 末尾的机械检查：主持人占比、段开头虚词、口吃余量。"""
+    from .checks import find_restarts, find_stutters, host_shares, lead_word_issues, words_ref
+
+    hs = host_shares(cut, tl, cfg)
+    names = cfg.get("speakers", {})
+    if not hs["hosts"]:
+        print("主持人占比：没标主持人，不检查（talkcut speaker S1 --host 标上；两位都是嘉宾的对谈就不用标）")
+    else:
+        who = "、".join(names.get(k, {}).get("name") or k for k in hs["hosts"])
+        floor = f"下限 {hs['floor']:.0%}" if hs["floor"] > 0 else "不设下限"
+        print(f"主持人占比（{who}；{floor}，不足 30 秒的段不查）：全片 {hs['overall']:.0%}；" +
+              "，".join(f"段{r['sec'] + 1} {r['share']:.0%}" + ("·短" if r["short"] else "") for r in hs["sections"]))
+        for r in hs["sections"]:
+            if r["low"]:
+                print(f"  ⚠ 段{r['sec'] + 1}「{r['name']}」主持人只占 {r['share']:.0%}，低于下限 {hs['floor']:.0%}："
+                      "补主持人的提问或回应，或者交片时说明这段为什么是嘉宾独白（talkcut set host_min=0.15 调下限，0 不查）")
+    for x in lead_word_issues(tl, idx):
+        print(f"  ⚠ 段{x['sec'] + 1}「{x['name']}」开头是「{x['word']}」（{x['text'][:20]}）："
+              f"talkcut delete {words_ref(x['sid'], x['idx'])} 删掉，或换个开头")
+    st, rs = find_stutters(tl, idx), find_restarts(tl, idx)
+    kept = len(tl.get("stutter_kept") or [])
+    if st or rs or kept:
+        print(f"口吃：还有 {len(st)} 处" + (f"，重说 {len(rs)} 处" if rs else "") +
+              (f"；另有 {kept} 处复核没删干净、保持原样（剪映副本里手动剪）" if kept else "") +
+              ("（talkcut stutter --dry 看清单，talkcut stutter 一次删掉口吃；重说要看意思再删）" if st or rs else ""))
 
 
 def cmd_script(a):
@@ -364,6 +397,47 @@ def cmd_cam(a):
 
 def cmd_fillers(a):
     _edit(Project.find(), [{"op": "fillers", "words": a.words}], a.m)
+
+
+def cmd_stutter(a):
+    from .checks import find_restarts, find_stutters, words_ref
+
+    proj = Project.find()
+    cfg, idx = _load(proj)
+    if not proj.state()["head"]:
+        raise SystemExit("时间线还是空的：先粗剪（talkcut rough / keep-all）再去口吃")
+    tl = proj.timeline()
+    hits, rs = find_stutters(tl, idx), find_restarts(tl, idx)
+    for h in hits:
+        print(f"  {words_ref(h['sid'], h['idx']):<14}「{h['word']}」→ {h['after'][:40]}")
+    if rs:
+        print(f"重说 {len(rs)} 处（同一个人下一句把上一句开头又说一遍；规则不删，看意思用 talkcut delete 删掉多余那句）：")
+        for r in rs:
+            print(f"  {r['first']}「{r['first_text'][:20]}」‖ {r['second']}「{r['second_text'][:20]}」")
+    if not hits:
+        print("成片里没有要删的口吃。")
+        return
+    if a.dry:
+        print(f"口吃 {len(hits)} 处（{len({h['sid'] for h in hits})} 句）。只看，没改；talkcut stutter 一次删掉，删错的用 talkcut restore S0412:3 加回")
+        return
+    skip: list[str] = []
+    from .transcribe import models_ready
+    if a.no_check:
+        print("⚠ 没复核（--no-check）：字级时间戳偏了的地方可能没删干净，出预览后听一下这几处")
+    elif not models_ready():
+        print("⚠ 转写模型没装好，没法复核：字级时间戳偏了的地方可能没删干净，出预览后听一下这几处")
+    else:
+        from .verify import check_stutters
+        print(f"复核：把 {len({h['sid'] for h in hits})} 句删前、删后的声音各转写一遍，听删干净没有（每句约 1–2 秒）…")
+        bad = check_stutters(cfg["master_audio"], idx, tl, hits)
+        skip = [words_ref(h["sid"], h["idx"]) for h in bad]
+        if bad:
+            print(f"复核没过 {len(bad)} 处，保持原样（字级时间戳在这里偏了，按字删不干净；要删就在剪映副本里手动剪）：")
+            for h in bad:
+                print(f"  {words_ref(h['sid'], h['idx']):<14}「{h['word']}」{h['why']}；删后听到的是「{h['heard'][:30]}」")
+        if len(bad) == len(hits):
+            print("全部没过复核，字不动，只记下这几处（以后 status 不再报）。")
+    _edit(proj, [{"op": "stutter", "skip": skip}], a.m)
 
 
 def cmd_set(a):
@@ -736,6 +810,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--name")
     s.add_argument("--role", help="头衔，人名条第二行用")
     s.add_argument("--camera")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--host", dest="host", action="store_true", default=None, help="这位是主持人（status 按段算主持人占比）")
+    g.add_argument("--guest", dest="host", action="store_false", help="这位不是主持人")
 
     s = add("transcribe", cmd_transcribe, "转写（FunASR，结果缓存，不重复转）")
     s.add_argument("--speakers", type=int, help="几个人说话（知道就填，分人更准）")
@@ -780,6 +857,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("camera", help="机位名，或 auto 恢复自动")
     s = add("fillers", cmd_fillers, "去语气词（默认 嗯/呃/额/唔）", True)
     s.add_argument("--words", nargs="+")
+    s = add("stutter", cmd_stutter, "去口吃：我我/因为因为/就是就是 删前面多说的、留最后一遍（叠词不动）；--dry 只列清单", True)
+    s.add_argument("--dry", action="store_true", help="只列出来，不改")
+    s.add_argument("--no-check", action="store_true", help="删完不复核（复核要转写模型，每句约 1–2 秒）")
     s = add("set", cmd_set, "改参数：talkcut set max_pause=0.5 target_minutes=18 wide_camera=C", True)
     s.add_argument("pairs", nargs="+")
     s = add("apply", cmd_apply, "一次做一串修改（算一版、撤回一步）：talkcut apply 修改.json", True)

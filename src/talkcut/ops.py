@@ -310,6 +310,29 @@ def op_fillers(tl: dict, idx: Index, cut, *, words: list[str] | None = None) -> 
     return f"去掉 {n} 个语气词（{'/'.join(sorted(fill))}），其中 {len(whole)} 句整句只有语气词，整句删了"
 
 
+def op_stutter(tl: dict, idx: Index, cut, *, skip: list[str] | None = None) -> str:
+    """去口吃：虚词、代词连说两遍以上（我我、因为因为、就是就是），删前面多说的，留最后一遍。叠词不动；重说只列不删。
+    skip：复核没过、保持原样的那几处（写法 S1351:0、S0412:2-3，和 talkcut stutter 列出来的一样）。"""
+    from .checks import find_restarts, find_stutters, words_ref
+
+    skip_set = set(skip or [])
+    all_hits = find_stutters(tl, idx)
+    hits = [h for h in all_hits if words_ref(h["sid"], h["idx"]) not in skip_set]
+    if skip_set:
+        tl["stutter_kept"] = sorted(set(tl.get("stutter_kept") or []) | skip_set)
+    wc = tl.setdefault("word_cuts", {})
+    for h in hits:
+        wc[h["sid"]] = sorted(set(wc.get(h["sid"], [])) | set(h["idx"]))
+    if not wc:
+        tl.pop("word_cuts", None)
+    n_sent = len({h["sid"] for h in hits})
+    eg = "、".join(f"{h['sid']}「{h['word']}」" for h in hits[:4])
+    rs = find_restarts(tl, idx)
+    return (f"去口吃 {len(hits)} 处（{n_sent} 句）" + (f"：{eg}{'…' if len(hits) > 4 else ''}" if hits else "") +
+            (f"；{len(all_hits) - len(hits)} 处复核没过、保持原样" if len(all_hits) > len(hits) else "") +
+            (f"；另有 {len(rs)} 处重说没动（talkcut stutter --dry 看）" if rs else ""))
+
+
 def op_set(tl: dict, idx: Index, cut, *, values: dict) -> str:
     st = tl.setdefault("settings", {})
     msgs = []
@@ -477,7 +500,7 @@ def op_fix_text(tl: dict, idx: Index, cut, *, pairs: dict) -> str:
 OPS: dict[str, Callable] = {
     "keep-all": op_keep_all, "rough": op_rough, "delete": op_delete, "restore": op_restore,
     "move": op_move, "split": op_split, "rename": op_rename, "merge": op_merge,
-    "camera": op_camera, "fillers": op_fillers, "set": op_set,
+    "camera": op_camera, "fillers": op_fillers, "stutter": op_stutter, "set": op_set,
     "fx": op_fx, "fx-remove": op_fx_remove, "namecards": op_namecards, "fix-text": op_fix_text,
 }
 

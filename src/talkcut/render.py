@@ -79,16 +79,17 @@ def overlay_ass(cut: Cut, fxl: list[dict], W: int, H: int, dst: Path,
              "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
              "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding"]
     ss = next((f for f in fxl if f["kind"] == "subtitle_style"), {}) or {}
-    sub_size = float(ss.get("size") or 6) * k
+    sub_size = float(ss.get("size") or FX.SUB_SIZE) * k
     sy = float(ss["y"]) if ss.get("y") is not None else -0.8
     margin = max(10, round(H - H / 2 * (1 - sy) - sub_size / 2))   # 字幕底边离画面底边多远
-    lines.append(f"Style: Sub,{font},{sub_size:.0f},{_ass_color(ss.get('color'))},&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,"
-                 f"{max(1, round(H / 360))},0,2,20,20,{margin},1")
+    # 粗体 + 粗描边 + 一点投影：压在白衣服、白墙上也看得清（11-24）
+    lines.append(f"Style: Sub,{font},{sub_size:.0f},{_ass_color(ss.get('color'))},&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,"
+                 f"{max(2, round(H / 240))},1,2,20,20,{margin},1")
     for name, p in FX.TEXT_PRESETS.items():
         box = bool(p.get("bg"))
         lines.append(f"Style: {name},{font},{float(p['size']) * k:.0f},&H00FFFFFF,&H00FFFFFF,"
-                     f"{_ass_color(p.get('bg') or '#000000', 0x60 if box else 0)},&H00000000,{-1 if p['bold'] else 0},0,0,0,100,100,0,0,"
-                     f"{3 if box else 1},{round(H / 120) if box else (max(1, round(H / 270)) if p['border'] else 0)},0,5,0,0,0,1")
+                     f"{_ass_color(p.get('bg') or '#000000', 0x33 if box else 0)},&H80000000,{-1 if p['bold'] else 0},0,0,0,100,100,0,0,"
+                     f"{3 if box else 1},{round(H / 120) if box else (max(2, round(H / 180)) if p['border'] else 0)},{0 if box else 1},5,0,0,0,1")
     lines += ["", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
     spans, _ = FX.title_spans(cut, fxl)
     for a, b, f in spans:
@@ -102,7 +103,12 @@ def overlay_ass(cut: Cut, fxl: list[dict], W: int, H: int, dst: Path,
             tags += f"\\fs{float(f['size']) * k:.0f}"
         if f.get("color"):
             tags += f"\\c{_ass_color(f['color'])[3:]}"
-        txt = str(f["text"]).replace("\\", "/").replace("{", "（").replace("}", "）").replace("\n", "\\N")
+        txt = str(f["text"]).replace("\\", "/").replace("{", "（").replace("}", "）")
+        if st == "人名条" and "\n" in txt:     # 名字大、头衔小一号，一眼先看到是谁
+            name, _, role = txt.partition("\n")
+            fs = (float(f.get("size") or p["size"])) * k
+            txt = f"{name}\\N{{\\fs{fs * 0.72:.0f}}}{role.replace(chr(10), ' ')}"
+        txt = txt.replace("\n", "\\N")
         lines.append(f"Dialogue: 1,{_ass_time(a)},{_ass_time(b)},{st if st in FX.TEXT_PRESETS else '标题'},,0,0,0,,{{{tags}}}{txt}")
     for a, b, t in caps or []:
         lines.append(f"Dialogue: 0,{_ass_time(a)},{_ass_time(b)},Sub,,0,0,0,,{t.replace(chr(10), chr(92) + 'N')}")

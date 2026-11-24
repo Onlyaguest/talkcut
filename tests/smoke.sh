@@ -33,6 +33,11 @@ $TC speaker S1 --camera B
 step "粗剪：整条放进来，去语气词"
 $TC keep-all -m "先整条放进来"
 $TC fillers -m "去掉嗯嗯啊啊"
+$TC stutter --dry
+$TC stutter -m "去口吃"
+$TC speaker S0 --host
+$TC status | tee status.txt
+grep -q '^主持人占比（主持' status.txt && echo "  ✔ status 按段报主持人占比"
 
 step "常见修改"
 $TC delete S0002 -m "这句删掉"

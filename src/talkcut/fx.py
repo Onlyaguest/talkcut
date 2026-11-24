@@ -34,16 +34,24 @@ CATALOG = {
 }
 
 # 文字样式预设（访谈常用三种）：大小、位置、描边、背景
+# 手机上看得清（11-24 用户反馈：「可用的字体和字幕要清晰一些」）：字号比原来大一档、粗体、描边加粗、人名条底色更实。
+# 默认字体都是剪映字体库里不要会员、发布方允许免费商用的（清单和授权见 docs/上手说明.md「字体」一节）。
+CLEAR_FONT = "HarmonyOS_Sans_SC_Bold"     # 字幕、人名条、章节：笔画匀、粗，小字也清楚（HarmonyOS Sans 字体许可，可免费商用）
+DISPLAY_FONT = "得意黑"                    # 标题、金句：大字有个性（SIL OFL 1.1 开源）
+BORDER_W = 60.0                            # 剪映描边粗细（0–100；原来 40，手机上偏细）
+SUB_SIZE = 8.0                             # 字幕默认字号（剪映字号；原来 6）
+
 TEXT_PRESETS: dict[str, dict[str, Any]] = {
-    "标题": {"size": 12, "y": 0.0, "x": 0.0, "align": 1, "bold": True, "border": True, "bg": None,
+    "标题": {"size": 12, "y": 0.0, "x": 0.0, "align": 1, "bold": True, "border": True, "bg": None, "font": DISPLAY_FONT,
              "intro": "渐显", "outro": "渐隐", "dur": 3.0},
-    "人名条": {"size": 7, "y": -0.62, "x": -0.55, "align": 0, "bold": True, "border": False,
+    "人名条": {"size": 8, "y": -0.62, "x": -0.55, "align": 0, "bold": True, "border": False, "font": CLEAR_FONT,
               "bg": "#000000", "intro": "向右滑动", "outro": "渐隐", "dur": 4.0},
-    "金句": {"size": 10, "y": 0.45, "x": 0.0, "align": 1, "bold": True, "border": True, "bg": None,
+    "金句": {"size": 10, "y": 0.45, "x": 0.0, "align": 1, "bold": True, "border": True, "bg": None, "font": DISPLAY_FONT,
              "intro": "打字机_I", "outro": "渐隐", "dur": 4.0},
-    "章节": {"size": 9, "y": 0.75, "x": -0.6, "align": 0, "bold": True, "border": True, "bg": None,
+    "章节": {"size": 9, "y": 0.75, "x": -0.6, "align": 0, "bold": True, "border": True, "bg": None, "font": CLEAR_FONT,
              "intro": "羽化向右擦开", "outro": "渐隐", "dur": 3.0},
 }
+
 
 
 def _enum(cat: str):
@@ -209,15 +217,15 @@ def text_segment(text: str, t, *, style: str = "标题", font=None, size=None, c
 
     p = dict(TEXT_PRESETS.get(style) or TEXT_PRESETS["标题"])
     kw: dict[str, Any] = {}
-    if font:
-        kw["font"] = lookup("字体", font)
+    if font or p.get("font"):
+        kw["font"] = lookup("字体", font or p["font"])
     seg = d.TextSegment(
         text, t,
         style=d.TextStyle(size=float(size or p["size"]), bold=p["bold"], align=p["align"],
                           color=_hex(color) if color else (1.0, 1.0, 1.0), auto_wrapping=True),
         clip_settings=d.ClipSettings(transform_x=float(p["x"] if x is None else x), transform_y=float(p["y"] if y is None else y)),
-        border=d.TextBorder(width=40.0) if (p["border"] if border is None else border) else None,
-        background=d.TextBackground(color=bg or p["bg"], alpha=0.6, round_radius=0.2) if (bg or p["bg"]) else None,
+        border=d.TextBorder(width=BORDER_W) if (p["border"] if border is None else border) else None,
+        background=d.TextBackground(color=bg or p["bg"], alpha=0.8, round_radius=0.2) if (bg or p["bg"]) else None,
         **kw,
     )
     dur_us = t.duration

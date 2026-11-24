@@ -156,7 +156,70 @@ def main():
         raise AssertionError("应该报错")
     except ValueError as e:
         assert "没有这句" in str(e)
+
+    # 去口吃：「因为因为」「我我我」删前面多说的；叠词「爸爸妈妈」不动；整句「是是是」不动；能撤回（再跑一次没变化）
+    test_stutter_and_checks()
     print("全部通过 ✅")
+
+
+def _sents(rows):
+    from talkcut.transcribe import _tokenize
+    out, t = [], 1.0
+    for i, (tx, sp) in enumerate(rows, 1):
+        toks = []
+        for tk in _tokenize(tx):
+            toks.append([tk, round(t, 3), round(t + 0.2, 3)])
+            t += 0.22
+        out.append({"id": f"S{i:04d}", "spk": sp, "start": toks[0][1], "end": toks[-1][2], "text": tx, "tokens": toks})
+        t += 0.4
+    return out
+
+
+def test_stutter_and_checks():
+    from talkcut.checks import find_restarts, find_stutters, host_shares, lead_word_issues
+    rows = [("然后因为因为我们没有钱，", "S1"), ("我我我觉得爸爸妈妈都很好。", "S0"), ("是是是。", "S1"),
+            ("你应该好好迭代，", "S0"), ("你应该好好做产品。", "S0"), ("的的确确是这样，这这样才对。", "S0")]
+    idx = Index(_sents(rows))
+    cfg = {"name": "t", "cameras": {"A": {"file": "a.mp4", "offset": 0}},
+           "speakers": {"S0": {"name": "嘉宾"}, "S1": {"name": "主持", "role": "节目主持人"}},
+           "canvas": {"width": 1920, "height": 1080, "fps": 30}}
+    tl, _ = apply_ops(empty_timeline(), idx, cfg, [{"op": "keep-all"}])
+    hits = find_stutters(tl, idx)
+    got = {(h["sid"], h["word"]): h["idx"] for h in hits}
+    assert got.get(("S0001", "因为因为")) == [2, 3], hits         # 然,后,因,为,因,为 → 删第一遍「因为」
+    assert got.get(("S0002", "我我我")) == [0, 1], hits           # 留最后一个「我」
+    assert ("S0006", "这这") in got, hits                          # 「的的确确」不算，「这这样」算
+    assert not any(h["sid"] == "S0003" for h in hits), hits        # 整句附和不动
+    assert not any("爸" in h["word"] or "妈" in h["word"] or "的" in h["word"] for h in hits), hits
+    rs = find_restarts(tl, idx)
+    assert [(r["first"], r["second"]) for r in rs] == [("S0004", "S0005")], rs
+    tl2, m = apply_ops(tl, idx, cfg, [{"op": "stutter"}])
+    assert "去口吃 3 处" in m[0] and "重说" in m[0], m
+    assert tl2["word_cuts"]["S0002"] == [0, 1], tl2["word_cuts"]
+    check_cut(build(tl2, idx, cfg))
+    assert build(tl2, idx, cfg).duration < build(tl, idx, cfg).duration
+    tls, m = apply_ops(tl, idx, cfg, [{"op": "stutter", "skip": ["S0002:0-1"]}])   # 复核没过的那处保持原样
+    assert "S0002" not in tls.get("word_cuts", {}) and "1 处复核没过" in m[0], (tls.get("word_cuts"), m)
+    assert tls["stutter_kept"] == ["S0002:0-1"] and not find_stutters(tls, idx)    # 记下来，之后不再报
+    tl3, _ = apply_ops(tl2, idx, cfg, [{"op": "stutter"}])
+    assert tl3 == tl2                                              # 删干净了，再跑没变化（不存新版本）
+    assert not find_stutters(tl2, idx)
+    # 段开头虚词：第一段以「然后」起头 → 给出删字序号
+    li = lead_word_issues(tl2, idx)
+    assert li and li[0]["word"] == "然后" and li[0]["idx"] == [0, 1], li
+    # 主持人占比：头衔里有「主持」的算主持人；--host 标过的优先；段不足 30 秒不报警
+    hs = host_shares(build(tl2, idx, cfg), tl2, cfg)
+    assert hs["hosts"] == ["S1"] and 0 < hs["overall"] < 0.5 and not any(r["low"] for r in hs["sections"]), hs
+    cfg2 = dict(cfg, speakers={"S0": {"name": "嘉宾", "host": True}, "S1": {"name": "主持", "role": "节目主持人"}})
+    assert host_shares(build(tl2, idx, cfg2), tl2, cfg2)["hosts"] == ["S0"]
+    long_rows = [("主持人问一句话。", "S1")] + [("嘉宾讲了很长很长的一段内容在这里。", "S0")] * 12
+    idx2 = Index(_sents(long_rows))
+    tlb, _ = apply_ops(empty_timeline(), idx2, cfg, [{"op": "keep-all"}])
+    hs2 = host_shares(build(tlb, idx2, cfg), tlb, cfg)
+    assert hs2["sections"][0]["seconds"] >= 30 and hs2["sections"][0]["low"], hs2
+    tlc, _ = apply_ops(tlb, idx2, cfg, [{"op": "set", "values": {"host_min": 0}}])
+    assert not host_shares(build(tlc, idx2, cfg), tlc, cfg)["sections"][0]["low"]
+
 
 
 if __name__ == "__main__":

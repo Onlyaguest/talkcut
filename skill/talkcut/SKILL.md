@@ -34,8 +34,8 @@ talkcut 命令：`{{TALKCUT}}`（终端里也可以直接打 `talkcut`）。安�
 | 没有剪辑工程 | `ls` 看素材，问清哪个是主音轨（录音笔/主机位）、有几个机位、谁是谁。然后 `talkcut init 主文件 [--camera A=a.mp4 --camera B=b.mp4]` |
 | 多机位、各自开机 | `talkcut cameras sync`（按声音自动对齐；置信度低会提示） |
 | 没转写 | `talkcut transcribe --speakers 2 --hotwords "人名 公司名"`（90 分钟约 10–20 分钟，先告诉她要等） |
-| 转写完 | 读 `剪辑工程/稿子.md` 认出谁是主持谁是嘉宾，`talkcut speaker S0 --name 主持人名字 --camera A`，`talkcut speaker S1 --name 嘉宾 --camera B` |
-| 时间线空 | 读全文稿，按 SOP 列问题清单、挑 2–3 个钩子候选，提粗剪方案（见下），她同意后 `talkcut rough 方案.json`；然后默认加上 SOP 第七节的基础包装（人名条、章节标题、章与章之间的转场），一版做完告诉她 |
+| 转写完 | 读 `剪辑工程/稿子.md` 认出谁是主持谁是嘉宾，`talkcut speaker S0 --name 主持人名字 --camera A --host`，`talkcut speaker S1 --name 嘉宾 --camera B`（主持人标 `--host`，status 才会按段算主持人占比；两位都是嘉宾的对谈不标） |
+| 时间线空 | 读全文稿，按 SOP 列问题清单、挑 2–3 个钩子候选，提粗剪方案（见下），她同意后 `talkcut rough 方案.json`，紧接着 `talkcut stutter`（规则去口吃，见下）；然后默认加上 SOP 第七节的基础包装（人名条、章节标题、章与章之间的转场），一版做完告诉她 |
 | 已有版本 | 告诉她现在第几版、多长、几段（`talkcut status`），等她说要求 |
 
 ## 指代写法（她说的位置 → 命令里的位置）
@@ -67,6 +67,9 @@ talkcut 命令：`{{TALKCUT}}`（终端里也可以直接打 `talkcut`）。安�
 | 气口再紧一点 / 松一点 | `talkcut set max_pause=0.5` / `0.9`；剪点留白 `pad_out=0.08` |
 | 章节之间 / 金句后面留口气 | `talkcut set section_gap=1`（段与段之间留约 1 秒，只用原素材里真实的停顿）；`talkcut status` 会列出每处实际留了多少，不够的照实告诉她在剪映副本里拖 |
 | 去掉嗯嗯啊啊 | `talkcut fillers`（默认只删 嗯/呃/额/唔；「啊」「那个」「就是」有实义，要删先 `find` 给她看再逐个删） |
+| 口吃、话说得磕巴（我我、因为因为、就是就是） | `talkcut stutter`：规则删前面多说的、留最后一遍，叠词（爸爸、默默）不动，一次算一版；先看清单用 `--dry`，删错一处用 `talkcut restore S0412:3` 加回。删完会自动复核（删前删后各转写一遍），**复核没过的保持原样并列出来**（FunASR 字级时间戳在那里偏了，按字删不干净），交付时把这几处告诉她、让她在剪映副本里手动剪。**不要自己逐句找口吃**，这是规则的活。「重说」（下一句把上一句开头又说一遍）规则只列不删，你看意思决定删哪句 |
+| 字幕看不清 / 字太小 | 默认已是粗体、粗描边、HarmonyOS Sans 粗体、字号 8；再大用 `talkcut subtitle-style --size 9 --border`（可放心商用的字体清单见 docs/上手说明.md 第八节，别用方正、汉仪这类要授权的） |
+| 主持人太少 / 要多点对话感 | `talkcut status` 看「主持人占比」每段多少；低于下限（默认 20%，`talkcut set host_min=0.25` 改）的段会标 ⚠，去 稿子.md 里把那段主持人的提问、回应加回来 |
 | 给这段起个名 / 从这里分段 | `talkcut rename 段2 创业那几年` / `talkcut split S0300 --name 转折` |
 | 撤回 / 撤回三步 / 回到第 5 版 / 刚撤回的又想要了 | `talkcut undo` / `talkcut undo 3` / `talkcut checkout 5` / `talkcut redo` |
 | 都改了啥 | `talkcut history` |
@@ -157,7 +160,7 @@ talkcut 命令：`{{TALKCUT}}`（终端里也可以直接打 `talkcut`）。安�
 ```
 
 可用的 op 和参数（和单独的命令一一对应，别的都不认）：
-`keep-all {name?}` · `rough {sections}` · `delete {refs}` · `restore {refs}` · `move {ref, before|after|to, name?}` · `split {at, name}` · `rename {section, name}` · `merge {section}` · `camera {refs, camera}` · `fillers {words?}` · `set {values}`。
+`keep-all {name?}` · `rough {sections}` · `delete {refs}` · `restore {refs}` · `move {ref, before|after|to, name?}` · `split {at, name}` · `rename {section, name}` · `merge {section}` · `camera {refs, camera}` · `fillers {words?}` · `stutter {}` · `set {values}`。
 操作按顺序执行，后面的 `@时间` 按前面改过之后的时间线算；任何一步出错，整串都不生效。
 
 可调参数（`talkcut set` / `"set"`）：`max_pause` 停顿最长保留秒数 · `section_gap` 段与段之间留的口气（秒，默认 0）· `pad_in` / `pad_out` 剪点前后留白（0.03–0.2）· `min_shot` 机位最短停留秒数 · `switch_lead` 换人时提前切的秒数 · `wide_camera` / `wide_max_shot` 全景穿插 · `subtitles` 草稿带不带字幕 · `sub_max_chars` 每条字幕字数 · `target_minutes` 目标时长。
@@ -236,7 +239,7 @@ talkcut 命令：`{{TALKCUT}}`（终端里也可以直接打 `talkcut`）。安�
 - 粗剪完、套完包装后，`talkcut render` 出预览，在**每个段落边界和每处转场**前后各看一眼：`talkcut look 03:10 03:16`。20 分钟成片大约 10–20 处，别整条扫。
 - 其他时候只在拿不准时看。
 
-- `talkcut status`：时长、段落对不对。
+- `talkcut status`：时长、段落对不对。末尾有三项机械检查：**主持人占比**（每段低于下限标 ⚠）、**段开头虚词**（某段从「然后/所以/就是…」起头标 ⚠，并给出删字命令）、**口吃余量**。交片前每个 ⚠ 要么改掉，要么在交付里写一句为什么留（比如「这段本来就是嘉宾独白」），不许不提。
 - 不确定剪点干不干净：`talkcut render` 后 `talkcut look 03:10 03:16` 看画面和波形图（取自 video-use 的 timeline_view）。你听不见声音，要说清楚「我看了波形，没看到爆音」，别说「听起来很顺」。
 - 机位切得怪：`talkcut script` 后读 `成片稿.md` 里的 `→A` / `→B` 标记。
 

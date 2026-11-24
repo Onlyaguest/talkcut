@@ -335,19 +335,17 @@ def write_draft(proj: Project, cut: Cut, idx: Index, tl: dict, version: int) -> 
     if st.get("subtitles", True):
         srt = write_srt(proj.out_dir / "字幕.srt", captions(cut, idx, int(st.get("sub_max_chars") or 18), tl.get("text_fix")))
         ss = next((f for f in fxl if f["kind"] == "subtitle_style"), None)
-        if ss:
-            ref = draft.TextSegment("参考", Timerange(0, US),
-                                    font=FX.lookup("字体", ss["font"]) if ss.get("font") else None,
-                                    style=TextStyle(size=float(ss.get("size") or 6), align=1, auto_wrapping=True,
-                                                    color=FX._hex(ss["color"]) if ss.get("color") else (1.0, 1.0, 1.0)),
-                                    border=draft.TextBorder(width=40.0) if ss.get("border") else None)
-            if ss.get("huazi"):
-                ref.add_effect(str(ss["huazi"]))
-            script.import_srt(str(srt), "字幕", style_reference=ref,
-                              clip_settings=ClipSettings(transform_y=float(ss.get("y", -0.8))))
-        else:
-            script.import_srt(str(srt), "字幕", text_style=TextStyle(size=6, align=1, auto_wrapping=True),
-                              clip_settings=ClipSettings(transform_y=-0.8))
+        # 没设字幕样式也用「看得清」的默认：粗体、描边、清楚的字体（11-24）
+        ss = ss or {}
+        ref = draft.TextSegment("参考", Timerange(0, US),
+                                font=FX.lookup("字体", ss.get("font") or FX.CLEAR_FONT),
+                                style=TextStyle(size=float(ss.get("size") or FX.SUB_SIZE), bold=True, align=1, auto_wrapping=True,
+                                                color=FX._hex(ss["color"]) if ss.get("color") else (1.0, 1.0, 1.0)),
+                                border=draft.TextBorder(width=FX.BORDER_W) if ss.get("border", True) else None)
+        if ss.get("huazi"):
+            ref.add_effect(str(ss["huazi"]))
+        script.import_srt(str(srt), "字幕", style_reference=ref,
+                          clip_settings=ClipSettings(transform_y=float(ss.get("y", -0.8))))
     if skipped:
         print("  ⚠ 这些包装没放进草稿：" + "；".join(skipped))
     script.save()
