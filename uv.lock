@@ -1004,6 +1004,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/df/b5/f2cb1950dda46ac2284d6c950489fdacd0e743c2d79a347924d3cc44b86f/oss2-2.19.1.tar.gz", hash = "sha256:a8ab9ee7eb99e88a7e1382edc6ea641d219d585a7e074e3776e9dec9473e59c1", size = 298845, upload-time = "2024-10-25T11:37:46.638Z" }
 
 [[package]]
+name = "otio-cmx3600-adapter"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "opentimelineio" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/20/5a/a65b817af6d70a3e8696c81dc0e43242967b2b3ae6100bf0f35f6330e91a/otio_cmx3600_adapter-1.0.0.tar.gz", hash = "sha256:a10cca794617795bbc147d784ec33e6381a57eb6157e87d2b74b65b02516b621", size = 46108, upload-time = "2023-07-07T21:53:12.952Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/8f/b8/e48c78c703ad27d2c3748663717006a23509a15d62ba94689b88dd6bb336/otio_cmx3600_adapter-1.0.0-py3-none-any.whl", hash = "sha256:440ed9d862170d9d03d319a51bf77a19f917b162b73a578e3ebe9a79fa01625b", size = 24829, upload-time = "2023-07-07T21:53:11.399Z" },
+]
+
+[[package]]
 name = "otio-fcp-adapter"
 version = "1.0.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1593,6 +1605,7 @@ dependencies = [
     { name = "modelscope" },
     { name = "numpy" },
     { name = "opentimelineio" },
+    { name = "otio-cmx3600-adapter" },
     { name = "otio-fcp-adapter" },
     { name = "pillow" },
     { name = "pyjianyingdraft" },
@@ -1615,6 +1628,7 @@ requires-dist = [
     { name = "modelscope", specifier = "==1.40.3" },
     { name = "numpy", specifier = "<2.3" },
     { name = "opentimelineio", specifier = "==0.18.1" },
+    { name = "otio-cmx3600-adapter", specifier = "==1.0.0" },
     { name = "otio-fcp-adapter", specifier = "==1.0.0" },
     { name = "pillow", specifier = "==11.3.0" },
     { name = "pyjianyingdraft", specifier = "==0.3.1" },

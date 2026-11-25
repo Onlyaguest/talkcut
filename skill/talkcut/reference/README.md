@@ -23,6 +23,6 @@ res = model.generate(input="16k单声道.wav", batch_size_s=300, preset_spk_num=
 
 ## 已知边界
 
-- 新版剪映（7+）的草稿文件是加密的：talkcut 只写不读，她在剪映里手改的内容不会回到 talkcut。
+- 新版剪映（7+）的草稿文件是加密的：talkcut 只写不读，用户在剪映里手改的内容不会回到 talkcut。
 - 自动导出只支持 Windows 剪映 6 及以下；其它情况在剪映里手动导出。
 - 达芬奇免费版 21.1 起不能跑外部脚本，所以达芬奇走 XML 导入，不走 MCP。

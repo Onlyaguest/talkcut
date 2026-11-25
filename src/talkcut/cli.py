@@ -251,6 +251,9 @@ def cmd_status(a):
     for i, (sec, (s, e)) in enumerate(zip(tl["sections"], cut.section_ranges), 1):
         first = sec["items"][0] if sec["items"] else "-"
         print(f"  段{i}「{sec['name']}」 {fmt_t(s)}–{fmt_t(e)}（{e - s:.0f} 秒，{len(sec['items'])} 句，从 {first} 起）")
+    locks = tl.get("locks") or []
+    if locks:
+        print(f"人改锁：{len(locks)} 处（人在达芬奇 / PR / Final Cut 里改过、读回来的，AI 改片子不许盖掉；talkcut locks 看）")
     changed = {k: v for k, v in stt.items() if DEFAULT_SETTINGS.get(k) != v}
     if changed:
         print("参数：" + "，".join(f"{k}={v}" for k, v in changed.items()))
@@ -469,7 +472,19 @@ def cmd_redo(a):
 
 
 def cmd_checkout(a):
+    from .nle import check_locks
+
     proj = Project.find()
+    if proj.state()["head"] and not a.force:
+        locks = proj.timeline().get("locks") or []
+        target = read_json(proj.version_path(a.version))
+        if locks and target:
+            _, idx = _load(proj)
+            t = dict(target["timeline"], locks=locks)
+            bad = check_locks(t, idx)
+            if bad:
+                raise SystemExit("✘ 没回：回到第 {} 版会盖掉人在剪辑软件里改过的地方：\n  {}\n  人明说要回去，再加 --force"
+                                 .format(a.version, "\n  ".join(bad[:5])))
     n = proj.checkout(a.version)
     _after_edit(proj, n, f"回到第 {a.version} 版的样子", None)
 
@@ -524,18 +539,20 @@ def cmd_render(a):
 
 
 def cmd_xml(a):
-    from .export import write_nle_package, write_xml
+    from .export import write_fcpxml, write_nle_package, write_xml
 
     proj = Project.find()
     cfg, idx = _load(proj)
     tl = proj.timeline()
     cut = build(tl, idx, cfg)
+    ver = proj.state()["head"]
     if a.o:
-        print(f"✔ {write_xml(proj, cut, Path(a.o), tl, idx)}")
+        o = Path(a.o)
+        print(f"✔ {write_fcpxml(proj, cut, o, tl, ver) if o.suffix.lower() == '.fcpxml' else write_xml(proj, cut, o, tl, idx, ver)}")
         return
-    d = write_nle_package(proj, cut, idx, tl, proj.state()["head"])
-    print(f"✔ 达芬奇 / PR 交付包：{d}")
-    print("  时间线.xml（达芬奇、PR、FCP7 都能导入）+ 字幕.srt + 说明.md（哪些带过去了、哪些要在软件里补）")
+    d = write_nle_package(proj, cut, idx, tl, ver)
+    print(f"✔ 达芬奇 / PR / Final Cut 交付包：{d}")
+    print("  时间线.xml（达芬奇、PR）+ 时间线.fcpxml（Final Cut）+ 时间线.otio + 字幕.srt + 说明.md（哪些带过去了、改完怎么读回）")
 
 def cmd_srt(a):
     from .export import captions, write_srt
@@ -745,7 +762,7 @@ def cmd_ref(a):
     except refs.RefError as e:
         raise SystemExit(f"✘ {e}")
     print(f"✔ 参考片拆好了：{p}")
-    print(f"  同目录有 画面联系表.jpg、开头10秒.jpg、视频、信息.json。读完拆解.md 和两张图，再跟她聊能仿什么。")
+    print(f"  同目录有 画面联系表.jpg、开头10秒.jpg、视频、信息.json。读完拆解.md 和两张图，再跟用户聊能仿什么。")
 
 
 def cmd_hot(a):
@@ -773,6 +790,92 @@ def cmd_fx_list(a):
     print(f"（共列 {len(rows)} 个；不带「会员」的不开剪映会员也能导出）")
 
 
+def cmd_import(a):
+    """读回人在达芬奇 / PR / Final Cut 里改过、导出的时间线。"""
+    from .nle import add_locks, guess_base, merge_onto, read_timeline, reconstruct, report_md
+
+    proj = Project.find()
+    cfg, idx = _load(proj)
+    src = Path(a.file).expanduser().resolve()
+    if not src.exists():
+        raise SystemExit(f"找不到文件：{src}")
+    st = proj.state()
+    if st["head"] == 0:
+        raise SystemExit("时间线还是空的，没有可以对比的版本")
+    names = {Path(cfg["master_audio"]).name}
+    fps = float(cfg.get("canvas", {}).get("fps") or 30)
+    try:
+        nt = read_timeline(src, names, fps)
+    except ValueError as e:
+        raise SystemExit(f"✘ 读不了：{e}")
+    base_v = a.base or guess_base(nt.name)
+    if not base_v:
+        raise SystemExit(f"✘ 序列名「{nt.name}」里没有「第N版」，认不出是从哪一版改的。加 --base N 指定（talkcut history 看版本）")
+    bv = read_json(proj.version_path(base_v))
+    if bv is None or base_v > st["top"]:
+        raise SystemExit(f"✘ 没有第 {base_v} 版（现在有第 1–{st['top']} 版）")
+    base = bv["timeline"]
+    try:
+        rb = reconstruct(base, nt, idx, cfg)
+    except ValueError as e:
+        raise SystemExit(f"✘ 读不了：{e}")
+    head = proj.timeline()
+    label = f"{src.name}（{nt.fmt}）"
+    merged_onto, conflicts = None, []
+    if st["head"] == base_v or head == base:
+        new = rb.human_tl
+    else:
+        merged_onto = st["head"]
+        new, conflicts = merge_onto(head, base, rb.human_tl, rb.changes, idx)
+    add_locks(new, rb.changes, label)
+    kinds: dict[str, int] = {}
+    for c in rb.changes:
+        kinds[c["kind"]] = kinds.get(c["kind"], 0) + 1
+    summary = "，".join(f"{k} {v}" for k, v in kinds.items()) or "没有改动"
+    print(f"读回：{label}，序列「{nt.name}」，从第 {base_v} 版改的；人改了 {len(rb.changes)} 处（{summary}）")
+    for i, c in enumerate(rb.changes, 1):
+        print(f"  {i}. [{c['kind']}] 你那版 {fmt_t(c.get('at', 0.0))}：{c['text']}")
+    ck = rb.check
+    print(f"核对：你那版对白 {ck['pieces']} 段，剪辑台重算 {ck.get('rebuilt', 0)} 段，对上 {ck['matched']} 段，剪点最多差 {ck['max_frames']} 帧；"
+          f"成片 {fmt_t(ck['duration_human'])} → 重算 {fmt_t(ck['duration_rebuilt'])}")
+    for x in dict.fromkeys(rb.notes):
+        print(f"  注意：{x}")
+    if merged_onto:
+        print(f"导出之后 AI 又改到第 {merged_onto} 版：人改的已经重放到第 {merged_onto} 版上" + ("，对不上的：" if conflicts else ""))
+        for x in conflicts:
+            print(f"  ⚠ {x}")
+    if a.dry:
+        print("（--dry：只看，没存）")
+        return
+    if not rb.changes and new == head:
+        print("没有变化，不存新版本。")
+        return
+    prev_dur = build(head, idx, cfg).duration if head["sections"] else None
+    msg = f"从剪辑软件读回人改（{label}，基于第 {base_v} 版）：{summary}"
+    n = proj.commit(new, msg, [{"op": "import", "file": str(src), "base": base_v, "changes": len(rb.changes)}])
+    md = proj.out_dir / f"人改了什么_第{n}版.md"
+    md.parent.mkdir(parents=True, exist_ok=True)
+    md.write_text(report_md(cfg["name"], src, nt, base_v, n, rb, conflicts, merged_onto), encoding="utf-8")
+    _after_edit(proj, n, msg, prev_dur)
+    print(f"  人改了什么（给人看的）：{md}")
+    print(f"  锁了 {sum(1 for c in rb.changes if c.get('lock_id'))} 处，AI 之后改片子不会盖掉；talkcut locks 看，人明说可以动了再 talkcut unlock 锁号")
+
+
+def cmd_locks(a):
+    proj = Project.find()
+    locks = proj.timeline().get("locks") or []
+    if not locks:
+        print("没有锁着的人改。")
+        return
+    print(f"锁着的人改 {len(locks)} 处（AI 改片子时不会盖掉；人明说可以动了：talkcut unlock 锁号）：")
+    for l in locks:
+        print(f"  {l['id']}. {l.get('desc', '')}  ← {l.get('src', '')}")
+
+
+def cmd_unlock(a):
+    _edit(Project.find(), [{"op": "unlock", "which": a.which}], a.m)
+
+
 # ---------------- 参数 ----------------
 
 def build_parser() -> argparse.ArgumentParser:
@@ -784,7 +887,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp = sub.add_parser(name, help=help_, description=help_)
         sp.set_defaults(fn=fn)
         if msg:
-            sp.add_argument("-m", metavar="说明", help="这一版的说明（写她的原话最好）")
+            sp.add_argument("-m", metavar="说明", help="这一版的说明（写用户的原话最好）")
         return sp
 
     s = add("init", cmd_init, "建剪辑工程：talkcut init 主视频或主音轨.mp4 [--camera A=a.mp4 --camera B=b.mp4]")
@@ -805,7 +908,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--cx", type=float, default=0.5, help="放大时对准画面哪里：横向 0=最左 1=最右")
     s.add_argument("--cy", type=float, default=0.5, help="放大时对准画面哪里：纵向 0=最上 1=最下")
 
-    s = add("speaker", cmd_speaker, "认人：talkcut speaker S0 --name 主持人名字 --camera A")
+    s = add("speaker", cmd_speaker, "认人：talkcut speaker S0 --name 主持人名字 --camera A --host")
     s.add_argument("spk")
     s.add_argument("--name")
     s.add_argument("--role", help="头衔，人名条第二行用")
@@ -872,6 +975,16 @@ def build_parser() -> argparse.ArgumentParser:
     add("history", cmd_history, "所有版本")
     s = add("checkout", cmd_checkout, "回到第 N 版（记成新的一版，还能撤回）")
     s.add_argument("version", type=int)
+    s.add_argument("--force", action="store_true", help="会盖掉人改过的地方也回（要人明说）")
+
+    s = add("import", cmd_import, "读回人在达芬奇 / PR / Final Cut 里改过的时间线：talkcut import 改好的.xml|.fcpxml|.edl|.otio [--base N]；"
+                                   "说清人改了哪几处、存成新的一版、锁住不让 AI 盖掉")
+    s.add_argument("file")
+    s.add_argument("--base", type=int, help="是从第几版改的（序列名里有「第N版」就不用填）")
+    s.add_argument("--dry", action="store_true", help="只看改了什么，不存")
+    add("locks", cmd_locks, "看锁着的人改（talkcut import 读回来的，AI 不许盖掉）")
+    s = add("unlock", cmd_unlock, "放开人改：talkcut unlock 3 / unlock 全部（只有人明说可以动了才用）", True)
+    s.add_argument("which", nargs="+")
 
     add("draft", cmd_draft, "重新生成剪映草稿（每次修改会自动生成）")
     s = add("render", cmd_render, "出 mp4：默认 720p 预览；--full 原画质")

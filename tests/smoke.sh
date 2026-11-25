@@ -1,5 +1,5 @@
 #!/bin/bash
-# 从头跑一遍：建工程 → 转写分人 → 粗剪 → 自然语言常见修改 → 撤回 → 剪映草稿 → mp4 → XML
+# 从头跑一遍：建工程 → 转写分人 → 粗剪 → 自然语言常见修改 → 撤回 → 剪映草稿 → mp4 → XML → 读回人改
 # 用法：bash tests/smoke.sh <空文件夹>      （Mac / Linux / Windows 的 Git Bash 都能跑）
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -95,5 +95,26 @@ ls -la 剪辑工程/输出/
 test -s 剪辑工程/输出/字幕.srt
 ls 剪辑工程/输出/预览_第*版.mp4 >/dev/null
 ls 剪辑工程/输出/达芬奇PR交付包_第*版/时间线.xml >/dev/null
+ls 剪辑工程/输出/达芬奇PR交付包_第*版/时间线.fcpxml >/dev/null
+
+step "读回：原样导回来应该 0 处改动、剪点 0 帧差（XML / FCPXML / OTIO）"
+for f in 剪辑工程/输出/达芬奇PR交付包_第*版/时间线.{xml,fcpxml,otio}; do
+  out=$($TC import "$f" --dry)
+  echo "$out" | head -2
+  echo "$out" | grep -q "人改了 0 处" && echo "$out" | grep -q "最多差 0 帧"
+done
+
+step "读回：模拟人在 PR 里删一段、加一个标记，导回来存一版、上锁，再想加回被拒"
+PKG=$(ls -d 剪辑工程/输出/达芬奇PR交付包_第*版 | tail -1)
+cat > 人改.json <<'EOF2'
+[{"do": "delete", "src": [20.0, 24.0]}, {"do": "marker", "at_src": 40.0, "name": "这里插空镜"}]
+EOF2
+python -I "$HERE/sim_nle_edit.py" "$PKG/时间线.xml" 人改.json 人改后 --sentences 剪辑工程/sentences.json
+$TC import 人改后/PR导出.xml
+$TC locks
+$TC import 人改后/FinalCut导出.fcpxml --dry | head -3
+$TC import 人改后/达芬奇导出.edl --dry | head -3
+blocked=$($TC keep-all 2>&1 || true)          # 被拒时退出码非 0，pipefail 下不能直接接 grep
+if echo "$blocked" | grep -q "盖掉"; then echo "  ✔ 想把整条素材放回来（会加回人删的那段），被拒"; else echo "  ✘ 锁没拦住"; exit 1; fi
 
 printf "\n✅ 从头跑通\n"

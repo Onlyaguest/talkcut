@@ -497,11 +497,31 @@ def op_fix_text(tl: dict, idx: Index, cut, *, pairs: dict) -> str:
     return "；".join(msgs) or "没有变化"
 
 
+def op_unlock(tl: dict, idx: Index, cut, *, which: list[str]) -> str:
+    """放开人改过的地方（talkcut import 记的锁）。只有人明说「这处可以动了」才用。"""
+    locks = tl.get("locks") or []
+    if not locks:
+        raise ValueError("没有锁着的人改")
+    if [w for w in which if w in ("全部", "all")]:
+        ids = {l["id"] for l in locks}
+    else:
+        try:
+            ids = {int(w) for w in which}
+        except ValueError:
+            raise ValueError(f"写锁号（talkcut locks 能看），或者「全部」：{' '.join(which)}")
+        miss = ids - {l["id"] for l in locks}
+        if miss:
+            raise ValueError(f"没有第 {'、'.join(map(str, sorted(miss)))} 号锁（现在有：{'、'.join(str(l['id']) for l in locks)}）")
+    tl["locks"] = [l for l in locks if l["id"] not in ids]
+    return f"放开第 {'、'.join(map(str, sorted(ids)))} 处人改（之后 AI 可以改这些地方）"
+
+
 OPS: dict[str, Callable] = {
     "keep-all": op_keep_all, "rough": op_rough, "delete": op_delete, "restore": op_restore,
     "move": op_move, "split": op_split, "rename": op_rename, "merge": op_merge,
     "camera": op_camera, "fillers": op_fillers, "stutter": op_stutter, "set": op_set,
     "fx": op_fx, "fx-remove": op_fx_remove, "namecards": op_namecards, "fix-text": op_fix_text,
+    "unlock": op_unlock,
 }
 
 
@@ -521,4 +541,11 @@ def apply_ops(tl: dict, idx: Index, cfg: dict, ops: list[dict]) -> tuple[dict, l
             op["cfg_speakers"] = cfg.get("speakers", {})
         cut = build(tl, idx, cfg) if tl["sections"] else None
         msgs.append(fn(tl, idx, cut, **op))
+    # 人在达芬奇 / PR 里改过的地方（talkcut import 记的锁）：这次修改要是盖掉了，整次不算
+    from .nle import check_locks
+    bad = check_locks(tl, idx)
+    if bad:
+        more = f"（还有 {len(bad) - 5} 处）" if len(bad) > 5 else ""
+        raise ValueError("这次修改会盖掉人在剪辑软件里改过的地方，没改：\n  " + "\n  ".join(bad[:5]) + more +
+                         "\n  换个改法绕开这些地方；人明说可以动了，再 talkcut unlock 锁号")
     return tl, msgs

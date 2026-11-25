@@ -4,6 +4,9 @@
     sections      段落列表，每段 {"name": 段名, "items": [句子编号…]}，顺序就是成片顺序
     word_cuts     句内删字 {句子编号: [字序号…]}（去口癖、删半句）
     cam_override  手动指定机位 {句子编号: 机位名}
+    trims         人在达芬奇 / PR 里拖过的剪点 {"in"/"out": {"句子:字序号": 原素材秒}}（talkcut import 写）
+    marks         人在软件里加的标记 [{sid, offset, dur, name, color}]（跟着句子走）
+    locks         人改过、AI 不许盖掉的地方（talkcut import 写，talkcut unlock 解）
     settings      气口、留白、最短镜头、字幕等参数（见 project.DEFAULT_SETTINGS）
 
 build() 把它算成：
@@ -201,6 +204,21 @@ def build(tl: dict, idx: Index, cfg: dict) -> Cut:
             continue
         pieces.append(Piece(head(sp), tail(sp, t_want), [sp]))
 
+    # 2b) 人在达芬奇 / PR 里拖过的剪点（talkcut import 读回来的），按原素材秒数覆盖
+    #     键是「句子:字序号」：in 按片段第一个字，out 按片段最后一个字；剪点挪了位置就不再起作用
+    trims = tl.get("trims") or {}
+    t_in, t_out = trims.get("in") or {}, trims.get("out") or {}
+    if t_in or t_out:
+        for pc in pieces:
+            a, b = pc.spans[0], pc.spans[-1]
+            ka, kb = f"{a.sid}:{a.g0 - idx.base[a.sid]}", f"{b.sid}:{b.g1 - idx.base[b.sid]}"
+            if ka in t_in:
+                pc.src_s = max(0.0, float(t_in[ka]))
+            if kb in t_out:
+                pc.src_e = float(t_out[kb])
+            if pc.src_e <= pc.src_s:
+                pc.src_e = pc.src_s + 1 / fps
+
     # 3) 对齐到帧，算成片时间
     frame = 0
     for pc in pieces:
@@ -210,8 +228,8 @@ def build(tl: dict, idx: Index, cfg: dict) -> Cut:
         frame += n
         pc.out_e = frame / fps
         for sp in pc.spans:
-            sp.out_s = pc.out_s + (sp.s - pc.src_s)
-            sp.out_e = min(pc.out_e, pc.out_s + (sp.e - pc.src_s))
+            sp.out_s = max(pc.out_s, pc.out_s + (sp.s - pc.src_s))
+            sp.out_e = max(sp.out_s, min(pc.out_e, pc.out_s + (sp.e - pc.src_s)))
     duration = frame / fps
 
     # 4) 镜头：谁说话切谁的机位；短插话不切；手动指定的保留

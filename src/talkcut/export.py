@@ -360,7 +360,42 @@ def write_draft(proj: Project, cut: Cut, idx: Index, tl: dict, version: int) -> 
 
 # ---------------- PR / 达芬奇 XML ----------------
 
-def write_xml(proj: Project, cut: Cut, out: Path, tl: dict | None = None, idx: Index | None = None) -> Path:
+def timeline_markers(cut: Cut, tl: dict | None) -> list[tuple[str, float, float, str]]:
+    """导出到达芬奇 / PR / Final Cut 的时间线标记：(名字, 成片秒, 时长, 颜色)。
+    段落（蓝）、标题 / 人名条 / 金句 / 章节（黄，名字就是要上屏的字）、人在软件里加过的标记（读回后原样带回去）。
+    talkcut import 也用它算「导出时有哪些标记」，跟人改过的比。"""
+    import opentimelineio as otio
+
+    from . import fx as FX
+
+    out: list[tuple[str, float, float, str]] = []
+    if not tl:
+        return out
+    for sec, (a, b) in zip(tl["sections"], cut.section_ranges):
+        if b > a:
+            out.append((f"【段落】{sec['name']}", a, b - a, otio.schema.MarkerColor.BLUE))
+    for f in tl.get("fx") or []:
+        if f["kind"] == "title":
+            t0 = FX.sentence_start(cut, f["sid"])
+            if t0 is not None:
+                p = FX.TEXT_PRESETS.get(f.get("style", "标题"), FX.TEXT_PRESETS["标题"])
+                out.append((f"【{f.get('style', '标题')}】{f['text'].replace(chr(10), ' / ')}", t0 + float(f.get("offset", 0)),
+                            float(f.get("dur") or p["dur"]), otio.schema.MarkerColor.YELLOW))
+    for m in tl.get("marks") or []:
+        t0 = FX.sentence_start(cut, m["sid"])
+        if t0 is not None:
+            out.append((m["name"], max(0.0, t0 + float(m.get("offset", 0))), float(m.get("dur") or 0),
+                        m.get("color") or otio.schema.MarkerColor.RED))
+    return out
+
+
+def sequence_name(cfg: dict, version: int | None) -> str:
+    """序列 / 工程名里带上第几版：人改完导出时，talkcut import 靠它认出是从哪一版改的。"""
+    return f"{cfg['name']} · 第{version}版" if version else cfg["name"]
+
+
+def write_xml(proj: Project, cut: Cut, out: Path, tl: dict | None = None, idx: Index | None = None,
+              version: int | None = None) -> Path:
     """达芬奇 / PR / FCP7 都能导入的 XML（FCP7 xmeml）。
 
     带过去的：按机位切好的画面、对白、配乐（按音量）、章节之间的叠化转场、
@@ -375,7 +410,9 @@ def write_xml(proj: Project, cut: Cut, out: Path, tl: dict | None = None, idx: I
     cfg = proj.config()
     fps = cut.fps
     fxl = (tl or {}).get("fx") or []
-    otl = otio.schema.Timeline(name=cfg["name"])
+    otl = otio.schema.Timeline(name=sequence_name(cfg, version))
+    if version:
+        otl.metadata["talkcut"] = {"version": version, "project": cfg["name"]}
     vtrack = otio.schema.Track(name="画面", kind=otio.schema.TrackKind.Video)
     atrack = otio.schema.Track(name="对话", kind=otio.schema.TrackKind.Audio)
 
@@ -473,27 +510,116 @@ def write_xml(proj: Project, cut: Cut, out: Path, tl: dict | None = None, idx: I
             cursor = b
         otl.tracks.append(btrack)
 
-    # 标记：段落、标题、人名条、金句（达芬奇 / PR 里都显示成时间线上的标记，文字在标记名里）
-    def mark(name: str, t: float, d: float, color: str):
+    # 标记：段落、标题、人名条、金句、人加的标记（达芬奇 / PR 里都显示成时间线上的标记，文字在标记名里）
+    for name, t, d, color in timeline_markers(cut, tl):
         otl.tracks.markers.append(otio.schema.Marker(
-            name=name, color=color,
-            marked_range=otio.opentime.TimeRange(rt(t), rt(max(1 / fps, d)))))
-    if tl:
-        for sec, (a, b) in zip(tl["sections"], cut.section_ranges):
-            if b > a:
-                mark(f"【段落】{sec['name']}", a, b - a, otio.schema.MarkerColor.BLUE)
-    for f in fxl:
-        if f["kind"] == "title":
-            t0 = FX.sentence_start(cut, f["sid"])
-            if t0 is not None:
-                p = FX.TEXT_PRESETS.get(f.get("style", "标题"), FX.TEXT_PRESETS["标题"])
-                mark(f"【{f.get('style', '标题')}】{f['text'].replace(chr(10), ' / ')}", t0 + float(f.get("offset", 0)),
-                     float(f.get("dur") or p["dur"]), otio.schema.MarkerColor.YELLOW)
+            name=name, color=color, marked_range=otio.opentime.TimeRange(rt(t), rt(max(1 / fps, d)))))
 
     out.parent.mkdir(parents=True, exist_ok=True)
     otio.adapters.write_to_file(otl, str(out), adapter_name="fcp_xml")
     # 达芬奇 18.5 起还能直接导入 OTIO（文件 → 导入 → 时间线），同一份时间线再存一份
     otio.adapters.write_to_file(otl, str(out.with_suffix(".otio")), adapter_name="otio_json")
+    return out
+
+
+def _fcp_rate(fps: float):
+    from fractions import Fraction
+
+    if abs(fps - round(fps)) > 0.001:          # 29.97 / 23.976 / 59.94
+        return Fraction(round(fps) * 1000, 1001)
+    return Fraction(round(fps))
+
+
+def write_fcpxml(proj: Project, cut: Cut, out: Path, tl: dict | None = None, version: int | None = None) -> Path:
+    """Final Cut Pro（10.6.8 以上）用的 FCPXML 1.11；达芬奇也能导入。
+
+    结构照 auto-editor 的 fcp11 导出（Unlicense，https://github.com/WyattBlue/auto-editor src/exports/fcp11.nim）：
+    resources 里每个素材一个 format + asset，spine 里按成片顺序排 asset-clip，标记挂在它开始时所在的片段上（片段自己的时间）。
+    单机位（机位文件就是主音轨）：spine 就是一段段画面+声音；多机位或外录音：spine 放画面（静音），
+    主音轨片段作为下挂片段（lane -1）跟着走——talkcut import 读回时认的就是主音轨那些片段。
+    带不过去：转场、哔声、配乐、滤镜特效和文字样式（Final Cut 里另做）。
+    """
+    import xml.etree.ElementTree as ET
+
+    from . import media
+
+    cfg = proj.config()
+    rate = _fcp_rate(cut.fps)
+
+    def ft(frames: int) -> str:                   # 帧数 → FCPXML 时间
+        return "0s" if frames == 0 else f"{frames * rate.denominator}/{rate.numerator}s"
+
+    def fr(sec: float) -> int:
+        return round(sec * cut.fps)
+
+    master = str(Path(cfg["master_audio"]).resolve())
+    cams = {k: str(Path(v["file"]).resolve()) for k, v in cfg["cameras"].items()}
+    single = all(f == master for f in cams.values())
+    files = list(dict.fromkeys([*cams.values(), master]))
+
+    root = ET.Element("fcpxml", version="1.11")
+    res = ET.SubElement(root, "resources")
+    cv = cfg.get("canvas", {})
+    ET.SubElement(res, "format", id="r1", name="FFVideoFormatRateUndefined", frameDuration=ft(1),
+                  width=str(cv.get("width") or 1920), height=str(cv.get("height") or 1080),
+                  colorSpace="1-1-1 (Rec. 709)")
+    aid: dict[str, str] = {}
+    for i, f in enumerate(files):
+        mi = media.info(f)
+        aid[f] = f"r{i + 2}"
+        has_v = "1" if f in cams.values() else "0"
+        a = ET.SubElement(res, "asset", id=aid[f], name=Path(f).stem, start="0s", hasVideo=has_v, format="r1",
+                          hasAudio="1", audioSources="1", audioChannels="2", duration=ft(fr(mi["duration"])))
+        ET.SubElement(a, "media-rep", kind="original-media", src=Path(f).as_uri())
+
+    lib = ET.SubElement(root, "library")
+    ev = ET.SubElement(lib, "event", name="talkcut")
+    pj = ET.SubElement(ev, "project", name=sequence_name(cfg, version))
+    seq = ET.SubElement(pj, "sequence", format="r1", tcStart="0s", tcFormat="NDF", audioLayout="stereo", audioRate="48k")
+    spine = ET.SubElement(seq, "spine")
+
+    placed: list[tuple[int, int, int, ET.Element]] = []      # (成片起帧, 成片止帧, 片段内起点帧, 元素)
+    for at in cut.atoms:
+        f = cams[at.camera]
+        off = float(cfg["cameras"][at.camera].get("offset", 0))
+        o, n, st = fr(at.out_s), fr(at.out_e) - fr(at.out_s), fr(at.src_s + off)
+        if n <= 0:
+            continue
+        label = at.camera + ("（放大）" if cfg["cameras"][at.camera].get("zoom") else "")
+        el = ET.SubElement(spine, "asset-clip", name=label, ref=aid[f], offset=ft(o), duration=ft(n), start=ft(st),
+                           tcFormat="NDF")
+        if not single:
+            ET.SubElement(el, "adjust-volume", amount="-96dB")
+        placed.append((o, o + n, st, el))
+    if not single:
+        # 主音轨片段挂在它开始时所在的画面片段下面（lane -1），时间用画面片段自己的
+        for pc in cut.pieces:
+            o, n = fr(pc.out_s), fr(pc.out_e) - fr(pc.out_s)
+            host = next((p for p in placed if p[0] <= o < p[1]), None)
+            if host is None or n <= 0:
+                continue
+            ET.SubElement(host[3], "asset-clip", name="对话", ref=aid[master], lane="-1",
+                          offset=ft(host[2] + o - host[0]), duration=ft(n), start=ft(fr(pc.src_s)), tcFormat="NDF")
+    for name, t, d, _color in timeline_markers(cut, tl):
+        o = fr(t)
+        host = next((p for p in placed if p[0] <= o < p[1]), None)
+        if host is None:
+            continue
+        ET.SubElement(host[3], "marker", start=ft(host[2] + o - host[0]), duration=ft(max(1, min(fr(d), host[1] - o))),
+                      value=name)
+    # FCPXML 里元素的先后有要求：标记要排在下挂片段前面
+    for _, _, _, el in placed:
+        kids = list(el)
+        order = {"adjust-volume": 0, "marker": 1, "asset-clip": 2}
+        kids.sort(key=lambda k: order.get(k.tag, 3))
+        for k in list(el):
+            el.remove(k)
+        el.extend(kids)
+
+    ET.indent(root, space="  ")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n\n' + ET.tostring(root, encoding="unicode") + "\n",
+                   encoding="utf-8")
     return out
 
 
@@ -504,7 +630,8 @@ def write_nle_package(proj: Project, cut: Cut, idx: Index, tl: dict, version: in
     st = settings_of(tl)
     d = proj.out_dir / f"达芬奇PR交付包_第{version}版"
     d.mkdir(parents=True, exist_ok=True)
-    write_xml(proj, cut, d / "时间线.xml", tl, idx)
+    write_xml(proj, cut, d / "时间线.xml", tl, idx, version)
+    write_fcpxml(proj, cut, d / "时间线.fcpxml", tl, version)
     write_srt(d / "字幕.srt", captions(cut, idx, int(st.get("sub_max_chars") or 18), tl.get("text_fix")))
     fxl = tl.get("fx") or []
     lost = [FX.describe(f) for f in fxl if f["kind"] in ("filter", "effect", "grade", "zoom", "fade", "subtitle_style")]
@@ -515,7 +642,15 @@ def write_nle_package(proj: Project, cut: Cut, idx: Index, tl: dict, version: in
         "## 怎么打开", "",
         "- **达芬奇**：文件 → 导入 → 时间线 → 选「时间线.xml」（勾上「自动导入源片段到媒体池」；达芬奇 18.5 以上也可以选「时间线.otio」）。字幕：在媒体池里导入「字幕.srt」，拖到时间线上方。",
         "- **PR**：文件 → 导入 → 选「时间线.xml」，会生成一个序列。字幕：文件 → 导入「字幕.srt」，拖到时间线上，生成字幕轨。",
+        "- **Final Cut Pro**：文件 → 导入 → XML → 选「时间线.fcpxml」（转场、哔声、配乐这版不带，见下面）。",
         "- 素材要在原来的位置（xml 里记的是素材的绝对路径）；换了电脑或盘符，软件会提示离线，「重新链接」到素材文件夹就行。", "",
+        "## 改完了，让剪辑台读回来", "",
+        "在软件里改完（删段、挪顺序、拖出入点、加标记都行），导出一份时间线，放进素材文件夹，跟 AI 说「我在达芬奇里改完了，读回来」：",
+        "- **达芬奇**：文件 → 导出 → 时间线 → 选「FCP 7 XML」（.xml），也可以选 FCPXML、EDL 或 OTIO",
+        "- **PR**：文件 → 导出 → Final Cut Pro XML",
+        "- **Final Cut Pro**：文件 → 导出 XML（.fcpxml）",
+        f"- 序列名里的「第{version}版」别删（删了也行，AI 读回时会问是从第几版改的）。",
+        "- AI 会说清你改了哪几处，存成新的一版，之后 AI 再改时不会盖掉你改过的地方。", "",
         "## 带过去了的", "",
         f"- 按机位切好的画面（{len(cut.atoms)} 段）、对白（{len(cut.pieces)} 段，每个剪点就是剪映里的那个剪点）",
         f"- 章节之间的转场（xml 里统一写成叠化 / Cross Dissolve）：{sum(1 for f in fxl if f['kind'] == 'transition')} 处",

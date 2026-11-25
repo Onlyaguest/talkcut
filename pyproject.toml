@@ -12,9 +12,11 @@ dependencies = [
     "modelscope==1.40.3",
     "torch==2.9.1",
     "torchaudio==2.9.1",
-    # 时间线导出给 PR / 达芬奇（FCP7 XML）
+    # 时间线导出给 PR / 达芬奇（FCP7 XML），也用它读回人改过的
     "opentimelineio==0.18.1",
     "otio-fcp-adapter==1.0.0",
+    # 读回人在达芬奇 / PR 里改过、导出的 EDL
+    "otio-cmx3600-adapter==1.0.0",
     # video-use 的辅助脚本依赖（timeline_view 看剪点画面+波形）
     "numpy<2.3",
     "librosa==0.11.0",
