@@ -3,6 +3,7 @@ name = "talkcut"
 version = "0.1.0"
 description = "访谈剪辑 agent 的剪辑台：转写、按说话人分段、自然语言改时间线（可撤回）、生成剪映草稿、导出 mp4/XML"
 readme = "README.md"
+license = "AGPL-3.0-only"
 requires-python = ">=3.11,<3.12"
 dependencies = [
     # 剪映草稿：只用它生成，不许手写 draft_content.json
